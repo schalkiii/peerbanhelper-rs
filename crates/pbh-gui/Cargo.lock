@@ -2169,7 +2169,7 @@ dependencies = [
 
 [[package]]
 name = "pbh-gui"
-version = "0.1.0"
+version = "9.6.0"
 dependencies = [
  "tauri",
  "tauri-build",

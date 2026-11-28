@@ -1,7 +1,7 @@
 //! BtnNetwork 主体：握手、能力同步、规则/订阅记录上报与 IpQuery。
 
-use super::*;
 use super::pow::MAX_HISTORY_PAGES;
+use super::*;
 
 // ------------------------------------------------------------- 握手结果
 
@@ -87,6 +87,11 @@ pub struct BtnNetwork {
     /// `LegacyBtnAbilitySubmitBans.lastReport`（epoch 毫秒；初值为构造时刻，
     /// 对齐上游 `lastReport = OffsetDateTime.now()`）
     pub(crate) legacy_bans_last_report_ms: AtomicI64,
+    /// `BtnAbilityIpQuery.commentCountCache`：IP → (数量, 写入时刻)，1 分钟过期。
+    pub(super) comment_count_cache:
+        StdMutex<std::collections::HashMap<String, (i64, std::time::Instant)>>,
+    /// `BtnAbilityIpQuery.commentCountRequest`：限制并发评论计数批次（含 PoW 求解）。
+    comment_count_request: StdMutex<()>,
 }
 
 impl std::fmt::Debug for BtnNetwork {
@@ -170,6 +175,8 @@ impl BtnNetwork {
             // 对齐上游 `LegacyBtnAbilitySubmitBans.lastReport = OffsetDateTime.now()`：
             // 初值取构造时刻，避免首轮把启动前的全部历史封禁重报一遍。
             legacy_bans_last_report_ms: AtomicI64::new(now_millis()),
+            comment_count_cache: StdMutex::new(std::collections::HashMap::new()),
+            comment_count_request: StdMutex::new(()),
         }
     }
 
@@ -223,6 +230,9 @@ impl BtnNetwork {
         }
         if let Ok(mut slot) = self.abilities.write() {
             slot.clear();
+        }
+        if let Ok(mut cache) = self.comment_count_cache.lock() {
+            cache.clear();
         }
     }
 
@@ -1173,6 +1183,251 @@ impl BtnNetwork {
         Ok(Some(serde_json::from_str(&response.body)?))
     }
 
+    /// 上游 `BtnAbilityIpQuery.lookup`：查询 IP/CIDR 的 BTN 详情与评论权限。
+    pub fn lookup_ip(&self, query: &str) -> Result<Option<serde_json::Value>, BtnIpQueryError> {
+        let Some(ability) = self.ip_query_ability() else {
+            return Ok(None);
+        };
+        let Some(endpoint) = ability.lookup_endpoint else {
+            return Ok(None);
+        };
+        let url = append_ip_query_url(&endpoint, &[("query", query)])?;
+        self.request_ip_json(self.request(&url), ability.pow_captcha)
+            .map(Some)
+    }
+
+    /// 上游 `BtnAbilityIpQuery.listComments`：scope 保留原始查询串，分页大小限制 1..=50。
+    pub fn list_ip_comments(
+        &self,
+        scope: &str,
+        page: i64,
+        page_size: i64,
+    ) -> Result<Option<serde_json::Value>, BtnIpQueryError> {
+        let Some(ability) = self.ip_query_ability() else {
+            return Ok(None);
+        };
+        let Some(endpoint) = ability.comments_endpoint else {
+            return Ok(None);
+        };
+        let page = page.max(1).to_string();
+        let size = page_size
+            .clamp(1, MAX_COMMENT_COUNT_BATCH as i64)
+            .to_string();
+        let url = append_ip_query_url(
+            &endpoint,
+            &[("scope", scope), ("page", &page), ("size", &size)],
+        )?;
+        self.request_ip_json(self.request(&url), ability.pow_captcha)
+            .map(Some)
+    }
+
+    /// 上游 `BtnAbilityIpQuery.createComment`。
+    pub fn create_ip_comment(
+        &self,
+        body: &serde_json::Value,
+    ) -> Result<Option<serde_json::Value>, BtnIpQueryError> {
+        let Some(ability) = self.ip_query_ability() else {
+            return Ok(None);
+        };
+        let Some(endpoint) = ability.comments_endpoint else {
+            return Ok(None);
+        };
+        let body = serde_json::to_vec(body)
+            .map_err(|error| BtnIpQueryError::InvalidResponse(error.to_string()))?;
+        self.request_ip_json(
+            self.apply_auth(BtnHttpRequest::post(endpoint, body)),
+            ability.pow_captcha,
+        )
+        .map(Some)
+    }
+
+    /// 上游 `BtnAbilityIpQuery.updateComment`。
+    pub fn update_ip_comment(
+        &self,
+        id: i64,
+        body: &serde_json::Value,
+    ) -> Result<Option<serde_json::Value>, BtnIpQueryError> {
+        let Some(ability) = self.ip_query_ability() else {
+            return Ok(None);
+        };
+        let Some(endpoint) = ability.comments_endpoint else {
+            return Ok(None);
+        };
+        let url = append_ip_comment_id(&endpoint, id)?;
+        let body = serde_json::to_vec(body)
+            .map_err(|error| BtnIpQueryError::InvalidResponse(error.to_string()))?;
+        self.request_ip_json(
+            self.apply_auth(BtnHttpRequest::put(url, body)),
+            ability.pow_captcha,
+        )
+        .map(Some)
+    }
+
+    /// 上游 `BtnAbilityIpQuery.deleteComment`。
+    pub fn delete_ip_comment(&self, id: i64) -> Result<Option<serde_json::Value>, BtnIpQueryError> {
+        let Some(ability) = self.ip_query_ability() else {
+            return Ok(None);
+        };
+        let Some(endpoint) = ability.comments_endpoint else {
+            return Ok(None);
+        };
+        let url = append_ip_comment_id(&endpoint, id)?;
+        self.request_ip_json(
+            self.apply_auth(BtnHttpRequest::delete(url)),
+            ability.pow_captcha,
+        )
+        .map(Some)
+    }
+
+    /// 上游 `BtnAbilityIpQuery.queryCommentCounts`：只请求未命中项，零也缓存，失败不写缓存。
+    pub fn ip_comment_counts(
+        &self,
+        addresses: &[String],
+    ) -> Result<Option<BTreeMap<String, i64>>, BtnIpQueryError> {
+        let Some(ability) = self.ip_query_ability() else {
+            return Ok(None);
+        };
+        let Some(endpoint) = ability.comment_counts_endpoint else {
+            return Ok(None);
+        };
+        if addresses.is_empty() || addresses.len() > MAX_COMMENT_COUNT_BATCH {
+            return Err(BtnIpQueryError::InvalidResponse(
+                "Expected between 1 and 50 IP addresses".to_string(),
+            ));
+        }
+        let mut counts = self.cached_comment_counts(addresses);
+        if addresses.iter().all(|address| counts.contains_key(address)) {
+            return Ok(Some(counts));
+        }
+        let _guard =
+            self.comment_count_request
+                .try_lock()
+                .map_err(|_| BtnIpQueryError::Upstream {
+                    status: 429,
+                    message: None,
+                })?;
+        counts.extend(self.cached_comment_counts(addresses));
+        let mut seen = std::collections::HashSet::new();
+        let missing: Vec<String> = addresses
+            .iter()
+            .filter(|address| !counts.contains_key(*address) && seen.insert((*address).clone()))
+            .cloned()
+            .collect();
+        if missing.is_empty() {
+            return Ok(Some(counts));
+        }
+        let body = serde_json::to_vec(&missing)
+            .map_err(|error| BtnIpQueryError::InvalidResponse(error.to_string()))?;
+        let result = self.request_ip_json(
+            self.apply_auth(BtnHttpRequest::post(endpoint, body)),
+            ability.comment_counts_pow_captcha,
+        )?;
+        let mut fresh = BTreeMap::new();
+        for address in &missing {
+            let value = result
+                .get(address)
+                .and_then(serde_json::Value::as_i64)
+                .filter(|count| *count >= 0)
+                .ok_or_else(|| {
+                    BtnIpQueryError::InvalidResponse(
+                        "Invalid BTN comment count response".to_string(),
+                    )
+                })?;
+            fresh.insert(address.clone(), value);
+        }
+        self.cache_comment_counts(&fresh);
+        counts.extend(fresh);
+        Ok(Some(counts))
+    }
+
+    fn ip_query_ability(&self) -> Option<BtnAbility> {
+        self.abilities()
+            .into_iter()
+            .find(|ability| ability.kind == BtnAbilityKind::IpQuery)
+    }
+
+    /// 上游 `requestJson`：统一认证/PoW、204 空对象、错误 message 提取与 JSON 对象校验。
+    fn request_ip_json(
+        &self,
+        mut request: BtnHttpRequest,
+        require_pow: bool,
+    ) -> Result<serde_json::Value, BtnIpQueryError> {
+        if require_pow {
+            request = self.gather_and_solve_captcha(request, "ip_query");
+        }
+        let response = self
+            .http
+            .execute(request)
+            .map_err(|error| BtnIpQueryError::Transport(error.to_string()))?;
+        if response.status == 204 {
+            return Ok(serde_json::json!({}));
+        }
+        if !response.is_successful() {
+            let message = if matches!(response.status, 400 | 409 | 429) {
+                serde_json::from_str::<serde_json::Value>(&response.body)
+                    .ok()
+                    .and_then(|value| {
+                        value
+                            .get("message")
+                            .and_then(serde_json::Value::as_str)
+                            .map(str::to_string)
+                    })
+            } else {
+                None
+            };
+            return Err(BtnIpQueryError::Upstream {
+                status: response.status,
+                message,
+            });
+        }
+        let value: serde_json::Value = serde_json::from_str(&response.body)
+            .map_err(|error| BtnIpQueryError::InvalidResponse(error.to_string()))?;
+        if !value.is_object() {
+            return Err(BtnIpQueryError::InvalidResponse(
+                "expected a JSON object".to_string(),
+            ));
+        }
+        Ok(value)
+    }
+
+    fn cached_comment_counts(&self, addresses: &[String]) -> BTreeMap<String, i64> {
+        let now = std::time::Instant::now();
+        let mut cache = self
+            .comment_count_cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        cache.retain(|_, (_, cached_at)| now.duration_since(*cached_at) < Duration::from_secs(60));
+        addresses
+            .iter()
+            .filter_map(|address| {
+                cache
+                    .get(address)
+                    .map(|(count, _)| (address.clone(), *count))
+            })
+            .collect()
+    }
+
+    pub(super) fn cache_comment_counts(&self, fresh: &BTreeMap<String, i64>) {
+        let mut cache = self
+            .comment_count_cache
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let now = std::time::Instant::now();
+        cache.retain(|_, (_, cached_at)| now.duration_since(*cached_at) < Duration::from_secs(60));
+        for (address, count) in fresh {
+            if cache.len() >= 4096 && !cache.contains_key(address) {
+                let oldest = cache
+                    .iter()
+                    .min_by_key(|(_, (_, cached_at))| *cached_at)
+                    .map(|(key, _)| key.clone());
+                if let Some(oldest) = oldest {
+                    cache.remove(&oldest);
+                }
+            }
+            cache.insert(address.clone(), (*count, now));
+        }
+    }
+
     /// 上游 `createGzipRequestBody` + 认证头 + 可选 PoW：payload → gzip → POST。
     /// 非 2xx 视为失败（上游抛 `IllegalStateException`，游标不推进、状态置 false）。
     fn post_gzip_report(
@@ -1341,6 +1596,27 @@ impl BtnTransport for BtnNetwork {
         }
         Ok(Some((response.body, version)))
     }
+}
+
+fn append_ip_query_url(endpoint: &str, params: &[(&str, &str)]) -> Result<String, BtnIpQueryError> {
+    let mut url = url::Url::parse(endpoint)
+        .map_err(|error| BtnIpQueryError::InvalidResponse(error.to_string()))?;
+    {
+        let mut query = url.query_pairs_mut();
+        for (key, value) in params {
+            query.append_pair(key, value);
+        }
+    }
+    Ok(url.to_string())
+}
+
+fn append_ip_comment_id(endpoint: &str, id: i64) -> Result<String, BtnIpQueryError> {
+    let mut url = url::Url::parse(endpoint)
+        .map_err(|error| BtnIpQueryError::InvalidResponse(error.to_string()))?;
+    url.path_segments_mut()
+        .map_err(|()| BtnIpQueryError::InvalidResponse("invalid comments endpoint".to_string()))?
+        .push(&id.to_string());
+    Ok(url.to_string())
 }
 
 enum AbilityOutcome {

@@ -37,6 +37,21 @@ pub struct BtnAbilitySpec {
     pub random_initial_delay: Option<i64>,
     #[serde(default)]
     pub pow_captcha: Option<bool>,
+    /// `BtnAbilityIpQuery.lookupEndpoint`（旧服务器不下发时为 None）
+    #[serde(default)]
+    pub lookup_endpoint: Option<String>,
+    /// `BtnAbilityIpQuery.commentsEndpoint`
+    #[serde(default)]
+    pub comments_endpoint: Option<String>,
+    /// `BtnAbilityIpQuery.commentCountsEndpoint`
+    #[serde(default)]
+    pub comment_counts_endpoint: Option<String>,
+    /// `BtnAbilityIpQuery.commentCountsPowCaptcha`
+    #[serde(default)]
+    pub comment_counts_pow_captcha: Option<bool>,
+    /// `BtnAbilityIpQuery.iframeEndpoint`
+    #[serde(default)]
+    pub iframe_endpoint: Option<String>,
     /// `BtnAbilityHeartBeat.multiIf` 等扩展开关（多余字段一律 `false`）
     #[serde(default)]
     pub multi_if: Option<bool>,
@@ -476,6 +491,42 @@ pub struct BtnHeartbeatResponse {
     pub external_ip: Option<String>,
 }
 
+/// `BtnAbilityIpQuery.MAX_COMMENT_COUNT_BATCH`
+pub const MAX_COMMENT_COUNT_BATCH: usize = 50;
+/// `BtnAbilityIpQuery.DEFAULT_COMMENT_PAGE_SIZE`
+pub const DEFAULT_COMMENT_PAGE_SIZE: i64 = 5;
+
+/// BTN IP 查询/评论上游错误；Web 层据此区分本地会话错误与上游失败。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BtnIpQueryError {
+    Upstream {
+        status: u16,
+        message: Option<String>,
+    },
+    Transport(String),
+    InvalidResponse(String),
+}
+
+impl std::fmt::Display for BtnIpQueryError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Upstream { status, message } => {
+                write!(formatter, "BTN upstream HTTP {status}")?;
+                if let Some(message) = message {
+                    write!(formatter, ": {message}")?;
+                }
+                Ok(())
+            }
+            Self::Transport(message) => write!(formatter, "BTN transport error: {message}"),
+            Self::InvalidResponse(message) => {
+                write!(formatter, "Invalid BTN IP query response: {message}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for BtnIpQueryError {}
+
 /// `BtnAbilityIpQuery.query` 的响应（上游嵌套类 `IpQueryResult` 的逐字段移植）。
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct IpQueryResult {
@@ -738,6 +789,16 @@ pub struct BtnAbility {
     pub multi_if: bool,
     /// `BtnAbilityReconfigure` 本地保存的 `version`（端点版本变化时触发重新握手）
     pub reconfigure_version: Option<String>,
+    /// `BtnAbilityIpQuery.lookupEndpoint`
+    pub lookup_endpoint: Option<String>,
+    /// `BtnAbilityIpQuery.commentsEndpoint`
+    pub comments_endpoint: Option<String>,
+    /// `BtnAbilityIpQuery.commentCountsEndpoint`
+    pub comment_counts_endpoint: Option<String>,
+    /// `BtnAbilityIpQuery.commentCountsPowCaptcha`
+    pub comment_counts_pow_captcha: bool,
+    /// `BtnAbilityIpQuery.iframeEndpoint`
+    pub iframe_endpoint: Option<String>,
     /// `AbstractBtnAbility.lastStatus`
     pub last_status: bool,
     /// `AbstractBtnAbility.lastStatusAt`
@@ -757,6 +818,11 @@ impl BtnAbility {
             pow_captcha: spec.pow_captcha.unwrap_or(false),
             multi_if: spec.multi_if.unwrap_or(false),
             reconfigure_version: spec.version.clone(),
+            lookup_endpoint: spec.lookup_endpoint.clone(),
+            comments_endpoint: spec.comments_endpoint.clone(),
+            comment_counts_endpoint: spec.comment_counts_endpoint.clone(),
+            comment_counts_pow_captcha: spec.comment_counts_pow_captcha.unwrap_or(false),
+            iframe_endpoint: spec.iframe_endpoint.clone(),
             // 上游构造函数 `set_status(true, LAST_STATUS_STANDBY)`
             last_status: true,
             last_status_at_ms: 0,

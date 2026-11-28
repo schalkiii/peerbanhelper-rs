@@ -186,8 +186,8 @@ fn active_config() -> BtnNetworkConfig {
 
 fn config_body() -> String {
     serde_json::json!({
-        "min_protocol_version": 20,
-        "max_protocol_version": 20,
+        "min_protocol_version": 21,
+        "max_protocol_version": 21,
         "ability": {
             "rule_peer_identity": {
                 "endpoint": RULES_URL,
@@ -445,7 +445,7 @@ fn config_failures_are_reported_with_upstream_keys() {
     ));
 
     // 服务端协议过新（客户端过旧）
-    let body = serde_json::json!({ "min_protocol_version": 21, "max_protocol_version": 21, "ability": {} })
+    let body = serde_json::json!({ "min_protocol_version": 22, "max_protocol_version": 22, "ability": {} })
         .to_string();
     let http = Arc::new(MockHttpClient::default().serve(CONFIG_URL, ok(body)));
     let network = make_network(active_config(), http.clone());
@@ -454,7 +454,7 @@ fn config_failures_are_reported_with_upstream_keys() {
         network.config_result(),
         BtnConfigStatus::ClientTooOld {
             implemented: BTN_PROTOCOL_IMPL_VERSION,
-            min: 21
+            min: 22
         }
     );
 
@@ -473,7 +473,7 @@ fn config_failures_are_reported_with_upstream_keys() {
     // （`max` 必须 >= 实现版本，否则会先命中上面的 SERVER_TOO_OLD 分支）
     let body = serde_json::json!({
         "min_protocol_version": 10,
-        "max_protocol_version": 20,
+        "max_protocol_version": 21,
         "ability": { "rules": { "endpoint": RULES_URL, "interval": 1000, "random_initial_delay": 0 } }
     })
     .to_string();
@@ -492,8 +492,8 @@ fn config_failures_are_reported_with_upstream_keys() {
 fn submit_disabled_by_default_not_registered() {
     // 上游 `if (submit)` 分支：`btn.submit` 缺省 false ⇒ submit_* 能力不注册
     let body = serde_json::json!({
-        "min_protocol_version": 20,
-        "max_protocol_version": 20,
+        "min_protocol_version": 21,
+        "max_protocol_version": 21,
         "ability": {
             "submit_bans": { "endpoint": "https://btn.test/submit-bans", "interval": 1000, "random_initial_delay": 0 },
             "rule_peer_identity": { "endpoint": RULES_URL, "interval": 1000, "random_initial_delay": 0 }
@@ -579,8 +579,8 @@ fn pow_captcha_is_solved_and_attached() {
     })
     .to_string();
     let config_body = serde_json::json!({
-        "min_protocol_version": 20,
-        "max_protocol_version": 20,
+        "min_protocol_version": 21,
+        "max_protocol_version": 21,
         "proof_of_work_captcha": { "endpoint": POW_URL },
         "ability": {
             "rule_peer_identity": {
@@ -624,8 +624,8 @@ fn pow_captcha_is_solved_and_attached() {
 #[test]
 fn pow_captcha_failure_skips_headers_but_continues() {
     let config_body = serde_json::json!({
-        "min_protocol_version": 20,
-        "max_protocol_version": 20,
+        "min_protocol_version": 21,
+        "max_protocol_version": 21,
         "proof_of_work_captcha": { "endpoint": POW_URL },
         "ability": {
             "rule_peer_identity": { "endpoint": RULES_URL, "interval": 1000, "random_initial_delay": 0, "pow_captcha": true }
@@ -882,7 +882,7 @@ fn outbound_user_agent_is_header_safe_ascii() {
 
 #[test]
 fn constants_match_upstream() {
-    assert_eq!(BTN_PROTOCOL_IMPL_VERSION, 20);
+    assert_eq!(BTN_PROTOCOL_IMPL_VERSION, 21);
     assert_eq!(RETRY_PERIOD_SECONDS, 600);
     assert_eq!(CALL_TIMEOUT, Duration::from_secs(60));
     assert_eq!(CACHE_KEY_RULES, "btn.ability.rules.cache");
@@ -1020,8 +1020,8 @@ fn submit_bans_posts_gzip_and_advances_cursor() {
         ..Default::default()
     });
     let body = serde_json::json!({
-        "min_protocol_version": 20,
-        "max_protocol_version": 20,
+        "min_protocol_version": 21,
+        "max_protocol_version": 21,
         "submit": true,
         "ability": {
             "submit_bans": { "endpoint": SUBMIT_BANS_URL, "interval": 86400000, "random_initial_delay": 0, "pow_captcha": false }
@@ -1107,8 +1107,8 @@ fn submit_swarm_uses_binary_cursor_and_posts() {
         ..Default::default()
     });
     let body = serde_json::json!({
-        "min_protocol_version": 20,
-        "max_protocol_version": 20,
+        "min_protocol_version": 21,
+        "max_protocol_version": 21,
         "submit": true,
         "ability": {
             "submit_swarm": { "endpoint": SWARM_URL, "interval": 86400000, "random_initial_delay": 0, "pow_captcha": false }
@@ -1180,8 +1180,8 @@ fn submit_histories_advances_cursor_and_skips_on_lock() {
         ..Default::default()
     });
     let body = serde_json::json!({
-        "min_protocol_version": 20,
-        "max_protocol_version": 20,
+        "min_protocol_version": 21,
+        "max_protocol_version": 21,
         "submit": true,
         "ability": {
             "submit_histories": { "endpoint": HIST_URL, "interval": 86400000, "random_initial_delay": 0, "pow_captcha": false }
@@ -1279,7 +1279,7 @@ fn legacy_submit_bans_filters_by_last_report() {
     });
     let body = serde_json::json!({
         "min_protocol_version": 19,
-        "max_protocol_version": 20,
+        "max_protocol_version": 21,
         "submit": true,
         "ability": {
             "submit_bans": { "endpoint": LEGACY_BANS_URL, "interval": 86400000, "random_initial_delay": 0, "pow_captcha": false },
@@ -1354,8 +1354,8 @@ fn legacy_submit_bans_filters_by_last_report() {
 fn heartbeat_default_uses_bare_client_multi_if_auth_and_failure_marks_down() {
     const HB_URL: &str = "https://btn.test/hb";
     let body = serde_json::json!({
-        "min_protocol_version": 20,
-        "max_protocol_version": 20,
+        "min_protocol_version": 21,
+        "max_protocol_version": 21,
         "submit": false,
         "ability": {
             "heartbeat": { "endpoint": HB_URL, "interval": 60000, "random_initial_delay": 0, "pow_captcha": false }
@@ -1383,8 +1383,8 @@ fn heartbeat_default_uses_bare_client_multi_if_auth_and_failure_marks_down() {
     // multi_if：每个地址一次（带认证头），任一成功即状态为 true
     const HB2_URL: &str = "https://btn.test/hb2";
     let body = serde_json::json!({
-        "min_protocol_version": 20,
-        "max_protocol_version": 20,
+        "min_protocol_version": 21,
+        "max_protocol_version": 21,
         "ability": {
             "heartbeat": { "endpoint": HB2_URL, "interval": 60000, "random_initial_delay": 0, "multi_if": true }
         }
@@ -1435,8 +1435,8 @@ fn reconfigure_version_change_triggers_rehandshake() {
     const RECONFIGURE_URL: &str = "https://btn.test/reconfigure";
     let config_v1 = |version: &str| {
         serde_json::json!({
-            "min_protocol_version": 20,
-            "max_protocol_version": 20,
+            "min_protocol_version": 21,
+            "max_protocol_version": 21,
             "ability": {
                 "reconfigure": {
                     "endpoint": RECONFIGURE_URL,
@@ -1503,8 +1503,8 @@ fn reconfigure_version_change_triggers_rehandshake() {
 fn query_ip_builds_authed_url_and_parses() {
     const QUERY_URL: &str = "https://btn.test/ip-query";
     let body = serde_json::json!({
-        "min_protocol_version": 20,
-        "max_protocol_version": 20,
+        "min_protocol_version": 21,
+        "max_protocol_version": 21,
         "ability": {
             "ip_query": { "endpoint": QUERY_URL, "interval": 60000, "random_initial_delay": 0, "pow_captcha": false }
         }
@@ -1538,6 +1538,412 @@ fn query_ip_builds_authed_url_and_parses() {
     assert_eq!(result.torrents.as_ref().map(|t| t.count), Some(3));
     assert_eq!(result.traffic.as_ref().map(|t| t.to_peer_traffic), Some(10));
 }
+#[test]
+fn ip_lookup_and_comments_use_new_endpoints_methods_and_pow() {
+    const LOOKUP_URL: &str = "http://localhost/ping/queryIp/lookup?route=global";
+    const COMMENTS_URL: &str = "http://localhost/ping/queryIp/comments";
+    let scope = "2001:db8::/48";
+    let config_body = serde_json::json!({
+        "min_protocol_version": 21,
+        "max_protocol_version": 21,
+        "proof_of_work_captcha": { "endpoint": POW_URL },
+        "ability": {
+            "ip_query": {
+                "endpoint": "http://localhost/ping/queryIp",
+                "lookup_endpoint": LOOKUP_URL,
+                "comments_endpoint": COMMENTS_URL,
+                "pow_captcha": true
+            }
+        }
+    })
+    .to_string();
+    let pow_body = serde_json::json!({
+        "id": "pow-ip",
+        "challengeBase64": base64_encode(b"challenge"),
+        "difficultyBits": 0,
+        "algorithm": "SHA-256",
+        "expireAt": 0
+    })
+    .to_string();
+    let http = Arc::new(
+        MockHttpClient::default()
+            .serve(CONFIG_URL, ok(config_body))
+            .serve(&format!("{POW_URL}?type=ip_query"), ok(pow_body))
+            .serve(
+                &format!("{LOOKUP_URL}&query=2001%3Adb8%3A%3A%2F48"),
+                ok(r#"{"lookup":{"canonicalCidr":"2001:db8::/48"},"canComment":false}"#),
+            )
+            .serve(
+                &format!("{COMMENTS_URL}?scope=2001%3Adb8%3A%3A%2F48&page=2&size=50"),
+                ok(r#"{"records":[],"current":2,"size":50,"total":0,"scope":"2001:db8::/48"}"#),
+            )
+            .serve(COMMENTS_URL, ok(r#"{"id":1}"#))
+            .serve(&format!("{COMMENTS_URL}/42"), ok(r#"{"id":42}"#))
+            .serve(
+                &format!("{COMMENTS_URL}/42"),
+                Script::Body(204, String::new()),
+            ),
+    );
+    let module = BtnNetworkOnline::new(crate::modules::btn::BTN_BAN_DURATION_MS);
+    let network = make_network(
+        BtnNetworkConfig {
+            app_id: "app".to_string(),
+            app_secret: "secret".to_string(),
+            ..active_config()
+        },
+        http.clone(),
+    );
+    assert!(network.check_if_need_retry_config_at(&module, 1_000));
+
+    let lookup = network.lookup_ip(scope).unwrap().unwrap();
+    assert_eq!(lookup["lookup"]["canonicalCidr"], scope);
+    let comments = network.list_ip_comments(scope, 2, 99).unwrap().unwrap();
+    assert_eq!(comments["current"], 2);
+    assert_eq!(comments["size"], 50);
+    let created = network
+        .create_ip_comment(
+            &serde_json::json!({"scope": scope, "parentId": null, "content": "comment"}),
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(created["id"], 1);
+    let updated = network
+        .update_ip_comment(42, &serde_json::json!({"content": "edited", "revision": 1}))
+        .unwrap()
+        .unwrap();
+    assert_eq!(updated["id"], 42);
+    http.scripts.lock().unwrap().insert(
+        0,
+        (
+            format!("{COMMENTS_URL}/42"),
+            Script::Body(204, String::new()),
+        ),
+    );
+    assert_eq!(
+        network.delete_ip_comment(42).unwrap().unwrap(),
+        serde_json::json!({})
+    );
+
+    let requests = http.requests.lock().unwrap();
+    let operations: Vec<_> = requests
+        .iter()
+        .filter(|request| {
+            request.url != CONFIG_URL && !request.url.starts_with(&format!("{POW_URL}?"))
+        })
+        .collect();
+    assert_eq!(
+        operations
+            .iter()
+            .map(|request| request.method)
+            .collect::<Vec<_>>(),
+        vec![
+            BtnHttpMethod::Get,
+            BtnHttpMethod::Get,
+            BtnHttpMethod::Post,
+            BtnHttpMethod::Put,
+            BtnHttpMethod::Delete,
+        ]
+    );
+    assert_eq!(
+        operations[0].url,
+        format!("{LOOKUP_URL}&query=2001%3Adb8%3A%3A%2F48")
+    );
+    assert_eq!(
+        operations[1].url,
+        format!("{COMMENTS_URL}?scope=2001%3Adb8%3A%3A%2F48&page=2&size=50")
+    );
+    assert_eq!(operations[4].url, format!("{COMMENTS_URL}/42"));
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&operations[2].body.clone().unwrap()).unwrap(),
+        serde_json::json!({"scope": scope, "parentId": null, "content": "comment"})
+    );
+    for operation in operations {
+        assert!(operation
+            .headers
+            .iter()
+            .any(|(key, value)| { key == HEADER_BTN_APP_ID && value == "app" }));
+        assert!(operation
+            .headers
+            .iter()
+            .any(|(key, value)| { key == HEADER_X_BTN_POW_ID && value == "pow-ip" }));
+    }
+    assert_eq!(
+        requests
+            .iter()
+            .filter(|request| request.url == format!("{POW_URL}?type=ip_query"))
+            .count(),
+        5
+    );
+}
+
+#[test]
+fn ip_comment_counts_batch_only_cache_misses_and_cache_zero() {
+    const COUNTS_URL: &str = "http://localhost/ping/queryIp/commentCounts";
+    let config_body = serde_json::json!({
+        "min_protocol_version": 21,
+        "max_protocol_version": 21,
+        "proof_of_work_captcha": { "endpoint": POW_URL },
+        "ability": {
+            "ip_query": {
+                "endpoint": "http://localhost/ping/queryIp",
+                "comment_counts_endpoint": COUNTS_URL,
+                "comment_counts_pow_captcha": true
+            }
+        }
+    })
+    .to_string();
+    let pow_body = serde_json::json!({
+        "id": "pow-counts",
+        "challengeBase64": base64_encode(b"challenge"),
+        "difficultyBits": 0,
+        "algorithm": "SHA-256",
+        "expireAt": 0
+    })
+    .to_string();
+    let http = Arc::new(
+        MockHttpClient::default()
+            .serve(CONFIG_URL, ok(config_body))
+            .serve(&format!("{POW_URL}?type=ip_query"), ok(pow_body))
+            .serve(COUNTS_URL, ok(r#"{"192.0.2.1":0}"#))
+            .serve(COUNTS_URL, ok(r#"{"192.0.2.1":0,"2001:db8::1":3}"#)),
+    );
+    let module = BtnNetworkOnline::new(crate::modules::btn::BTN_BAN_DURATION_MS);
+    let network = make_network(active_config(), http.clone());
+    assert!(network.check_if_need_retry_config_at(&module, 1_000));
+
+    assert_eq!(
+        network
+            .ip_comment_counts(&["192.0.2.1".to_string()])
+            .unwrap()
+            .unwrap(),
+        BTreeMap::from([("192.0.2.1".to_string(), 0)])
+    );
+    http.scripts.lock().unwrap().insert(
+        0,
+        (
+            COUNTS_URL.to_string(),
+            ok(r#"{"192.0.2.1":0,"2001:db8::1":3}"#),
+        ),
+    );
+    assert_eq!(
+        network
+            .ip_comment_counts(&["192.0.2.1".to_string(), "2001:db8::1".to_string()])
+            .unwrap()
+            .unwrap(),
+        BTreeMap::from([("192.0.2.1".to_string(), 0), ("2001:db8::1".to_string(), 3),])
+    );
+    assert_eq!(
+        network
+            .ip_comment_counts(&["192.0.2.1".to_string()])
+            .unwrap()
+            .unwrap(),
+        BTreeMap::from([("192.0.2.1".to_string(), 0)])
+    );
+
+    let requests = http.requests.lock().unwrap();
+    assert_eq!(
+        requests
+            .iter()
+            .filter(|request| request.url == format!("{POW_URL}?type=ip_query"))
+            .count(),
+        2
+    );
+    let count_requests: Vec<_> = requests
+        .iter()
+        .filter(|request| request.url == COUNTS_URL)
+        .collect();
+    assert_eq!(count_requests.len(), 2);
+    assert_eq!(
+        String::from_utf8_lossy(&count_requests[1].body.clone().unwrap()),
+        r#"["2001:db8::1"]"#
+    );
+}
+
+#[test]
+fn ip_comment_cache_expires_after_one_minute() {
+    const COUNTS_URL: &str = "http://localhost/ping/queryIp/commentCounts";
+    let config_body = serde_json::json!({
+        "min_protocol_version": 21,
+        "max_protocol_version": 21,
+        "ability": {
+            "ip_query": {
+                "endpoint": "http://localhost/ping/queryIp",
+                "comment_counts_endpoint": COUNTS_URL
+            }
+        }
+    })
+    .to_string();
+    let http = Arc::new(
+        MockHttpClient::default()
+            .serve(CONFIG_URL, ok(config_body))
+            .serve(COUNTS_URL, ok(r#"{"192.0.2.1":7}"#)),
+    );
+    let module = BtnNetworkOnline::new(crate::modules::btn::BTN_BAN_DURATION_MS);
+    let network = make_network(active_config(), http.clone());
+    assert!(network.check_if_need_retry_config_at(&module, 1_000));
+    network.comment_count_cache.lock().unwrap().insert(
+        "192.0.2.1".to_string(),
+        (99, std::time::Instant::now() - Duration::from_secs(61)),
+    );
+
+    assert_eq!(
+        network
+            .ip_comment_counts(&["192.0.2.1".to_string()])
+            .unwrap()
+            .unwrap(),
+        BTreeMap::from([("192.0.2.1".to_string(), 7)])
+    );
+    assert_eq!(http.call_count(), 2, "过期缓存必须重新请求上游");
+}
+
+#[test]
+fn ip_comment_cache_evicts_oldest_at_capacity() {
+    let network = make_network(
+        BtnNetworkConfig::default(),
+        Arc::new(MockHttpClient::default()),
+    );
+    let now = std::time::Instant::now();
+    {
+        let mut cache = network.comment_count_cache.lock().unwrap();
+        for index in 0..4096 {
+            cache.insert(
+                format!("ip-{index}"),
+                (
+                    index as i64,
+                    now - Duration::from_millis((4096 - index) as u64),
+                ),
+            );
+        }
+    }
+    network.cache_comment_counts(&BTreeMap::from([("new-ip".to_string(), 1)]));
+    let cache = network.comment_count_cache.lock().unwrap();
+    assert_eq!(cache.len(), 4096);
+    assert!(!cache.contains_key("ip-0"), "最旧条目应被淘汰");
+    assert!(cache.contains_key("new-ip"));
+}
+
+#[test]
+fn ip_comment_counts_reject_invalid_response_without_caching_partial_results() {
+    const COUNTS_URL: &str = "http://localhost/ping/queryIp/commentCounts";
+    let config_body = serde_json::json!({
+        "min_protocol_version": 21,
+        "max_protocol_version": 21,
+        "ability": {
+            "ip_query": {
+                "endpoint": "http://localhost/ping/queryIp",
+                "comment_counts_endpoint": COUNTS_URL
+            }
+        }
+    })
+    .to_string();
+    let http = Arc::new(
+        MockHttpClient::default()
+            .serve(CONFIG_URL, ok(config_body))
+            .serve(
+                COUNTS_URL,
+                ok(r#"{"192.0.2.1":0,"192.0.2.2":1e9999999999}"#),
+            )
+            .serve(COUNTS_URL, ok(r#"{"192.0.2.1":4,"192.0.2.2":0}"#)),
+    );
+    let module = BtnNetworkOnline::new(crate::modules::btn::BTN_BAN_DURATION_MS);
+    let network = make_network(active_config(), http.clone());
+    assert!(network.check_if_need_retry_config_at(&module, 1_000));
+    let addresses = ["192.0.2.1".to_string(), "192.0.2.2".to_string()];
+
+    assert!(network.ip_comment_counts(&addresses).is_err());
+    http.scripts.lock().unwrap().insert(
+        0,
+        (
+            COUNTS_URL.to_string(),
+            ok(r#"{"192.0.2.1":4,"192.0.2.2":0}"#),
+        ),
+    );
+    assert_eq!(
+        network.ip_comment_counts(&addresses).unwrap().unwrap(),
+        BTreeMap::from([("192.0.2.1".to_string(), 4), ("192.0.2.2".to_string(), 0),])
+    );
+    assert_eq!(http.call_count(), 3, "握手 + 两次计数请求");
+}
+
+#[test]
+fn ip_comment_counts_rate_limit_is_retryable_and_not_cached() {
+    const COUNTS_URL: &str = "http://localhost/ping/queryIp/commentCounts";
+    let config_body = serde_json::json!({
+        "min_protocol_version": 21,
+        "max_protocol_version": 21,
+        "ability": {
+            "ip_query": {
+                "endpoint": "http://localhost/ping/queryIp",
+                "comment_counts_endpoint": COUNTS_URL
+            }
+        }
+    })
+    .to_string();
+    let http = Arc::new(
+        MockHttpClient::default()
+            .serve(CONFIG_URL, ok(config_body))
+            .serve(
+                COUNTS_URL,
+                Script::Body(429, r#"{"message":"Slow down"}"#.into()),
+            ),
+    );
+    let module = BtnNetworkOnline::new(crate::modules::btn::BTN_BAN_DURATION_MS);
+    let network = make_network(active_config(), http.clone());
+    assert!(network.check_if_need_retry_config_at(&module, 1_000));
+    let addresses = ["192.0.2.1".to_string()];
+
+    for _ in 0..2 {
+        let error = network.ip_comment_counts(&addresses).unwrap_err();
+        match error {
+            BtnIpQueryError::Upstream { status, .. } => assert_eq!(status, 429),
+            other => panic!("unexpected error: {other:?}"),
+        }
+    }
+    let requests = http.requests.lock().unwrap();
+    assert_eq!(
+        requests
+            .iter()
+            .filter(|request| request.url == COUNTS_URL)
+            .count(),
+        2
+    );
+}
+
+#[test]
+fn ip_lookup_and_comments_stay_unavailable_when_not_advertised() {
+    let config_body = serde_json::json!({
+        "min_protocol_version": 21,
+        "max_protocol_version": 21,
+        "ability": {
+            "ip_query": { "endpoint": "http://localhost/ping/queryIp" }
+        }
+    })
+    .to_string();
+    let http = Arc::new(MockHttpClient::default().serve(CONFIG_URL, ok(config_body)));
+    let module = BtnNetworkOnline::new(crate::modules::btn::BTN_BAN_DURATION_MS);
+    let network = make_network(active_config(), http);
+    assert!(network.check_if_need_retry_config_at(&module, 1_000));
+
+    assert!(network.lookup_ip("192.0.2.1").unwrap().is_none());
+    assert!(network
+        .list_ip_comments("192.0.2.1", 1, 5)
+        .unwrap()
+        .is_none());
+    assert!(network
+        .create_ip_comment(&serde_json::json!({"scope":"192.0.2.1","content":"x"}))
+        .unwrap()
+        .is_none());
+    assert!(network
+        .update_ip_comment(1, &serde_json::json!({"content":"x"}))
+        .unwrap()
+        .is_none());
+    assert!(network.delete_ip_comment(1).unwrap().is_none());
+    assert!(network
+        .ip_comment_counts(&["192.0.2.1".to_string()])
+        .unwrap()
+        .is_none());
+}
+
 #[test]
 fn rev_url_appends_rev_like_upstream() {
     let network = make_network(
@@ -1646,8 +2052,8 @@ fn submit_bans_failure_keeps_cursor_and_reports_false() {
         ..Default::default()
     });
     let body = serde_json::json!({
-        "min_protocol_version": 20,
-        "max_protocol_version": 20,
+        "min_protocol_version": 21,
+        "max_protocol_version": 21,
         "submit": true,
         "ability": {
             "submit_bans": {
@@ -1698,8 +2104,8 @@ fn submit_swarm_failure_keeps_binary_cursor() {
         ..Default::default()
     });
     let body = serde_json::json!({
-        "min_protocol_version": 20,
-        "max_protocol_version": 20,
+        "min_protocol_version": 21,
+        "max_protocol_version": 21,
         "submit": true,
         "ability": {
             "submit_swarm": {
@@ -1740,8 +2146,8 @@ fn submit_swarm_failure_keeps_binary_cursor() {
 fn query_ip_http_failure_returns_error() {
     const QUERY_URL: &str = "https://btn.test/ip-query-fail";
     let body = serde_json::json!({
-        "min_protocol_version": 20,
-        "max_protocol_version": 20,
+        "min_protocol_version": 21,
+        "max_protocol_version": 21,
         "ability": {
             "ip_query": {
                 "endpoint": QUERY_URL,

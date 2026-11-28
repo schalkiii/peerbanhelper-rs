@@ -6,7 +6,7 @@
 //        - 三处镜像（顺序与上游一致）：GitHub Releases → pbh-static.paulzzh.com → pbh-static.ghostchu.com
 //        - URL 形如 `<baseUrl><databaseName>.mmdb.xz`（三处镜像均 `supportXzip = true`）
 //        - XZ 解压（上游 `org.tukaani.xz.XZInputStream`）→ 纯 Rust `lzma-rs`
-//        - 解压后先用 MaxMind 读取器打开一次（上游 `IPDB#validateMMDB`），再原子替换目标文件
+//        - 解压后用 MaxMind 读取器打开并遍历全部网络（上游 `IPDB#validateMMDB`），再原子替换目标文件
 //        - 更新间隔：45 天（上游 `updateInterval = 3888000000L`，按文件 mtime 判定）
 //        - 磁盘布局：`<data>/ipdb/geoip/{GeoIP-City.mmdb, GeoIP-ASN.mmdb, GeoCN.mmdb}`
 //          （即 `geoip.rs` 的 `GeoIpDb::load(<data>/ipdb)` 读取的位置）
@@ -95,21 +95,18 @@
 //!    通过可选的进度 sink（[`GeoIpUpdater::with_progress_sink`] + [`GeoIpProgress`] 事件流）
 //!    对接 `pbh-web` 的 `BackgroundTaskRegistry`（任务标题同上游 `Lang.IPDB_DOWNLOAD_MMDB`）；
 //!    未接 sink 时退化为 `debug!` 日志（同样的文案键），两者并存。
-//! 4. 「本地从来没有过该库且下载失败」时上游抛 `IllegalStateException`，整个 `IPDB` 构造失败
-//!    （后续数据库不再尝试、`IPDBManager.ipdb` 保持 null ⇒ 四个维度全部不命中）；
-//!    本移植版记录为 [`DatabaseUpdate::Failed`] `{ kept_local_copy: false }` 并继续处理其余数据库，
-//!    由调用方决定降级（`GeoIpDb::load` 仍会因文件缺失而返回 `Err`，即同样的「全不命中」）。
+//! 4. 下载全部镜像失败时保留旧库；本地从未有过该库则记录失败并继续处理其余数据库
+//!    （对齐上游 v9.6.0：`updateMMDB` 不再因缺库抛异常，`loadMMDB` 逐库容错）。
 //!
-//! 未移植（都不影响判定结果）：`IPDBManager` 的 Guava 查询缓存、`IPDB#loadMMDB` 对损坏文件的
-//! `deleteOnExit`（`geoip.rs` 的 [`GeoIpDb::load`](crate::geoip::GeoIpDb::load) 改为返回 `Err`
-//! 由调用方降级）、`ExternalSwitch` 之外的 OkHttp 连接池调优。
+//! 未移植（都不影响判定结果）：`IPDBManager` 的 Guava 查询缓存、损坏文件的
+//! `deleteOnExit`、`ExternalSwitch` 之外的 OkHttp 连接池调优。
 
 use crate::config::IpDatabaseConfig;
 use crate::geoip::{
     default_locale, geoip_force_disabled, ASN_MMDB, CITY_MMDB, GEOCN_MMDB, GEOIP_DIR,
 };
 use crate::i18n::{Param, TranslationComponent, Translator};
-use std::io::BufReader;
+use std::io::{BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
@@ -143,6 +140,10 @@ pub const DEFAULT_USER_AGENT: &str = "PeerBanHelper-RS";
 /// 上游 `IPDB` 下载客户端的超时（`connectTimeout(15s)` / `readTimeout`+`callTimeout(3min)`）
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 pub const READ_TIMEOUT: Duration = Duration::from_secs(180);
+/// 压缩下载体上限；真实 GeoIP City 库远小于此值，异常上游不得无限占用内存。
+pub const MAX_GEOIP_DOWNLOAD_BYTES: usize = 512 * 1024 * 1024;
+/// 解压后上限；真实 MMDB 远小于此值，用于防止 XZ 炸弹。
+pub const MAX_GEOIP_DECOMPRESSED_BYTES: usize = 1024 * 1024 * 1024;
 
 /// 上游 `Lang.*` 文案键（`IPDB#updateMMDB` / `IPDBManager#setupIPDB` 使用）
 pub const LANG_IPDB_UPDATING: &str = "IPDB_UPDATING";
@@ -357,11 +358,16 @@ impl GeoIpHttpClient for ReqwestBlockingHttpClient {
         if let Some((user, password)) = &request.basic {
             builder = builder.basic_auth(user, Some(password));
         }
-        let response = builder.send()?;
+        let mut response = builder.send()?;
         let status = response.status().as_u16();
         // 对齐上游 `body.contentLength()`（后台任务的 max；-1/缺失 ⇒ None）
         let content_length = response.content_length().map(|len| len as i64);
-        let body = response.bytes()?.to_vec();
+        let mut body = LimitedVecWriter {
+            inner: Vec::new(),
+            limit: MAX_GEOIP_DOWNLOAD_BYTES,
+        };
+        response.copy_to(&mut body)?;
+        let body = body.inner;
         Ok(GeoIpHttpResponse::with_content_length(
             status,
             body,
@@ -862,9 +868,10 @@ impl<'a> GeoIpUpdater<'a> {
             }
             Ok(())
         } else {
-            // 上游非 XZ 分支：直接落盘且**不校验**（镜像都支持 XZ，该分支仅保留语义）
+            // 上游 v9.6.0：非 XZ 分支同样先校验，通过后才替换旧库。
             std::fs::write(tmp, &response.body)
                 .map_err(|e| anyhow::anyhow!("write {} failed: {e}", tmp.display()))
+                .and_then(|()| validate_mmdb(tmp))
         }
     }
 
@@ -882,11 +889,16 @@ impl<'a> GeoIpUpdater<'a> {
     }
 }
 
-/// 对齐 `IPDB#validateMMDB`：用 MaxMind 读取器打开一次（元数据校验不通过即失败），
-/// 上游在成功时打印 `databaseType`，这里同样输出到 `debug`。
+/// 对齐 `IPDB#validateMMDB`：打开读取器并遍历全部网络，检测损坏的数据树指针。
 fn validate_mmdb(path: &Path) -> anyhow::Result<()> {
     let reader = maxminddb::Reader::open_readfile(path)
         .map_err(|e| anyhow::anyhow!("validate {} failed: {e}", path.display()))?;
+    let networks = reader
+        .networks(Default::default())
+        .map_err(|e| anyhow::anyhow!("validate {} failed: {e}", path.display()))?;
+    for network in networks {
+        network.map_err(|e| anyhow::anyhow!("validate {} failed: {e}", path.display()))?;
+    }
     debug!(
         "Validate mmdb {} success: {}",
         path.display(),
@@ -928,10 +940,35 @@ fn body_preview(body: &[u8]) -> String {
 /// 用纯 Rust 的 `lzma-rs`，不依赖系统 liblzma（避免额外原生库）。
 /// 这里是解压的唯一入口，便于替换实现或注入 mock。
 pub fn decompress_xz(input: &[u8]) -> anyhow::Result<Vec<u8>> {
-    let mut output = Vec::new();
+    let mut output = LimitedVecWriter {
+        inner: Vec::new(),
+        limit: MAX_GEOIP_DECOMPRESSED_BYTES,
+    };
     lzma_rs::xz_decompress(&mut BufReader::new(input), &mut output)
         .map_err(|e| anyhow::anyhow!("xz decompress failed: {e}"))?;
-    Ok(output)
+    Ok(output.inner)
+}
+
+struct LimitedVecWriter {
+    inner: Vec<u8>,
+    limit: usize,
+}
+
+impl Write for LimitedVecWriter {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        if self.inner.len().saturating_add(data.len()) > self.limit {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "decompressed GeoIP database exceeds size limit",
+            ));
+        }
+        self.inner.extend_from_slice(data);
+        Ok(data.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
 }
 
 // ------------------------------------------------------ 后台更新（启动接线）
@@ -967,7 +1004,7 @@ pub fn spawn_update_with_mirrors(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::geoip::GeoIpDb;
     use std::collections::HashSet;
@@ -1154,7 +1191,7 @@ mod tests {
     /// 生成一个最小的合法 MaxMind DB（v2 二进制格式）：
     /// 搜索树只有 1 个节点，两个记录都指向数据段偏移 0 处的空 map，
     /// 因此任何查询都会命中一条「字段全空」的记录，且 `Reader::from_source` 的全部校验通过。
-    fn minimal_mmdb(database_type: &str) -> Vec<u8> {
+    pub(crate) fn minimal_mmdb(database_type: &str) -> Vec<u8> {
         const RECORD_SIZE: u64 = 24;
         const NODE_COUNT: u64 = 1;
         const DATA_SECTION_SEPARATOR_SIZE: usize = 16;
@@ -1589,7 +1626,7 @@ mod tests {
     fn plain_mmdb_mirror_skips_decompression() {
         let dir = TestDir::new("plain");
         let fixtures = fixtures();
-        // 非 XZ 源（`IPDBDownloadSource(baseUrl, databaseName)`）：直接落盘且不校验
+        // 非 XZ 源（`IPDBDownloadSource(baseUrl, databaseName)`）：不解压，但仍校验 MMDB。
         let mock = MockHttpClient::default()
             .serve(
                 &format!("{TEST_MIRROR}GeoLite2-City{MMDB_SUFFIX}"),
@@ -1614,6 +1651,36 @@ mod tests {
             &fixtures[0].1
         );
         assert!(GeoIpDb::load(dir.ipdb_dir()).is_ok());
+    }
+
+    #[test]
+    fn plain_non_mmdb_is_rejected_and_keeps_existing_database() {
+        let dir = TestDir::new("plain-invalid");
+        fs::create_dir_all(dir.geoip_dir()).unwrap();
+        let city = dir.geoip_dir().join(CITY_MMDB);
+        fs::write(&city, b"old-city").unwrap();
+        set_age(&city, MMDB_UPDATE_INTERVAL_MS * 2);
+        let mock = MockHttpClient::default()
+            .serve(
+                &format!("{TEST_MIRROR}GeoLite2-City{MMDB_SUFFIX}"),
+                Script::Body(b"not a mmdb".to_vec()),
+            )
+            .serve(
+                &format!("{TEST_MIRROR}GeoLite2-ASN{MMDB_SUFFIX}"),
+                Script::Body(b"not a mmdb".to_vec()),
+            )
+            .serve(
+                &format!("{TEST_MIRROR}GeoCN{MMDB_SUFFIX}"),
+                Script::Body(b"not a mmdb".to_vec()),
+            );
+        let updater = GeoIpUpdater::new(dir.ipdb_dir(), auto_update_config(), &mock)
+            .with_mirrors(vec![IpdbDownloadSource::new(TEST_MIRROR, String::new())]);
+
+        let report = updater.update_if_needed();
+
+        assert_eq!(report.failures().len(), 3);
+        assert_eq!(fs::read(&city).unwrap(), b"old-city");
+        assert!(dir.file_names().iter().all(|name| !name.ends_with(".tmp")));
     }
 
     #[test]

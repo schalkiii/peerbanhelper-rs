@@ -8,6 +8,7 @@
 
 use std::sync::atomic::AtomicBool;
 
+use crate::history_writer::HistoryWriter;
 use crate::push::{AlertLevel, AlertManager};
 use pbh_core::banlist::{
     needs_full_ban_list, random_id, BanList, BanMetadata, BannedPeer, BannedPeerAddress,
@@ -216,6 +217,7 @@ pub struct WaveEngine {
     pub entries: Arc<StdMutex<Vec<DownloaderEntry>>>,
     pub pipeline: pbh_core::pipeline::SharedPipeline,
     pub db: Arc<Database>,
+    pub(crate) history_writer: HistoryWriter,
     pub metrics: Arc<StdMutex<Metrics>>,
     pub statuses: Arc<StdMutex<Vec<DownloaderStatus>>>,
     pub persist_banlist: bool,
@@ -256,6 +258,11 @@ impl WaveEngine {
     /// 流水线可热替换，但 `ban_list` 的 Arc 由新旧流水线共享，取快照不会丢状态。
     fn ban_list(&self) -> Arc<StdMutex<BanList>> {
         self.pipeline.ban_list()
+    }
+
+    /// 等待已排队的封禁历史写完（测试与优雅退出使用）。
+    pub(crate) fn flush_history(&self) -> Result<(), String> {
+        self.history_writer.flush()
     }
 
     /// 执行一轮 ban wave。
@@ -356,7 +363,10 @@ impl WaveEngine {
             .lock()
             .map(|b| b.need_reapply())
             .unwrap_or(false);
-        debug!("wave phase:4 下发（新增 {} 项，force_full={force_full}）", global_added.len());
+        debug!(
+            "wave phase:4 下发（新增 {} 项，force_full={force_full}）",
+            global_added.len()
+        );
         for entry in &entries {
             self.apply_bans(entry, &global_added, &removed, force_full, now_ms)
                 .await;
@@ -395,8 +405,7 @@ impl WaveEngine {
     /// 把本轮变更过的 PCB 实体写回数据库。
     fn persist_pcb_state(&self) {
         let snapshot = self.pipeline.load();
-        let Some(pcb) = snapshot.module_as::<ProgressCheatBlocker>("progress-cheat-blocker")
-        else {
+        let Some(pcb) = snapshot.module_as::<ProgressCheatBlocker>("progress-cheat-blocker") else {
             return;
         };
         let rows = pcb.flush_dirty();
@@ -610,9 +619,7 @@ impl WaveEngine {
                     },
                     peer_geoip: self.query_peer_geoip(&b.entry.ip),
                 };
-                if let Err(e) = self.db.insert_history(&history) {
-                    warn!("insert history failed: {e}");
-                }
+                self.history_writer.submit(history);
             }
             let duplicate = match self.ban_list().lock() {
                 Ok(mut list) => list.add_record_in_wave(
@@ -866,7 +873,11 @@ impl WaveEngine {
             .fetch_torrents()
             .await
             .map_err(|e| format!("{} torrents: {e}", dl.id()))?;
-        debug!("dl {} 快照 {} 个 torrent，开始并发拉取 peers", dl.id(), torrents.len());
+        debug!(
+            "dl {} 快照 {} 个 torrent，开始并发拉取 peers",
+            dl.id(),
+            torrents.len()
+        );
         // 对齐上游 `AbstractDownloader#getMaxConcurrentPeerRequestSlots()`（逐下载器）
         let sem = Arc::new(Semaphore::new(dl.max_concurrent_peer_requests().max(1)));
         let features = dl.feature_flags();
@@ -1266,7 +1277,6 @@ mod tests {
             slot.extend(ips.iter().cloned());
             Box::pin(async { Ok(()) })
         }
-
     }
 
     #[test]
@@ -1533,8 +1543,11 @@ mod tests {
         ));
         WaveEngine {
             entries: Arc::new(StdMutex::new(Vec::new())),
-            pipeline: pbh_core::pipeline::SharedPipeline::new(pbh_core::pipeline::Pipeline::default()),
-            db,
+            pipeline: pbh_core::pipeline::SharedPipeline::new(
+                pbh_core::pipeline::Pipeline::default(),
+            ),
+            db: db.clone(),
+            history_writer: HistoryWriter::new(db),
             metrics: Arc::new(StdMutex::new(Metrics::default())),
             statuses: Arc::new(StdMutex::new(Vec::new())),
             persist_banlist: false,
@@ -1602,6 +1615,7 @@ mod tests {
             &baseline,
             1_700_000_000_000,
         );
+        engine.flush_history().unwrap();
 
         // ban_logs 记录全部封禁；history 只记录非 disconnect
         let source = DbBtnSubmitSource::new(

@@ -3,6 +3,52 @@
 本文件记录 peerbanhelper-rs 的功能新增、缺陷修复与行为变更，按时间倒序排列。
 提交信息遵循 `type(scope): 中文描述` 约定。
 
+## 9.6.0-rs.1（2026-11-28，未发布）
+
+> 上游基线升级到 v9.6.0：合并 BTN IP 查询/评论、GeoIP 单库容错与异步历史写入。
+
+### feat(btn): 移植 v9.6.0 IP 查询与评论能力
+
+- BTN 协议实现版本 20 → 21（可读版本 3.1）；`ip_query` 能力新增
+  `lookup_endpoint` / `comments_endpoint` / `comment_counts_endpoint` /
+  `comment_counts_pow_captcha` / `iframe_endpoint` 字段。
+- 新增 `GET /api/peer/btnLookup`、`GET|POST /api/peer/btnComments`、
+  `PUT|DELETE /api/peer/btnComments/{id}`、`POST /api/peer/btnCommentCounts`；
+  评论计数按 1 分钟缓存、批量最多 50 个地址、只请求未命中项，零也缓存。
+- 上游错误码映射：400/409/429 原样返回，401/403/404 → 422，其余 → 502；
+  查询参数、评论 ID、JSON 大小与 IP 规范化均按上游 `PBHPeerController` 校验。
+- peer 路由改为 IP 放末尾：`/api/peer/info/{ip}`、`/accessHistory/{ip}`、
+  `/banHistory/{ip}`、`/btnQuery/{ip}`；静态段优先注册。
+- 修复 IPv6 peer 详情被 `split(':')` 截断的问题。
+
+### fix(geoip): 对齐 v9.6.0 单库容错与完整校验
+
+- City / ASN / GeoCN 任一缺失或损坏只禁用该维度，其余库照常加载。
+- 非 XZ 镜像下载同样校验；`validateMMDB` 遍历全部网络，检测损坏的数据树指针。
+- 下载失败继续保留旧库，不缺库时不再让整个 IPDB 初始化失败。
+
+### perf(history): 封禁历史异步落库
+
+- 新增单 worker 历史写入队列，ban wave 不再等待 SQLite；退出前排空队列，
+  避免丢掉最后一批封禁记录（对齐上游 `PersistMetrics.asyncWriteIOExecutor`）。
+
+### fix(audit): 全面审计发现的问题
+
+- peer SQLite 查询移出 async worker；GeoIP 改为旧库先启动、后台热更新；
+  BTN 请求限制 8 并发；BTN/GeoIP 下载与响应体增加大小上限。
+- 历史写入改为有界队列，记录丢弃/失败计数，退出前 flush 超时明确报告；
+  `HistoryWriter` 拆到独立模块。
+- CI 增独立 GUI 测试与 release 构建；部署使用 `--locked` 并断言 health 200；
+  GUI build.rs 兼容 Tauri 2.6.3 的 GNU windres/WebView2 路径问题；取消跟踪运行时 `scripts/watchdog.log`。
+
+### test / docs
+
+- 新增 BTN 查询/评论/计数缓存与错误映射、GeoIP 缺库/单库损坏/无效 MMDB、
+  历史队列背压/失败、IPv6 peer 真实计数等回归用例。
+- SPEC、PLAN、README、docs/API、docs/TESTING 与 WebUI 端点契约清单同步到 v9.6.0；
+  全面审计见 `docs/AUDIT-REPORT-2026-11-28.md`。工作区 **741 测试通过**（另 1 ignore）、
+  workspace 与 GUI clippy 均零警告。
+
 ## 9.5.3-rs.8（2026-11-02）
 
 > 补齐最后一个大缺口：**AutoSTUN 应用层接线**。核心 STUN/TCP 隧道早已移植，
@@ -744,6 +790,7 @@ WebUI（上游预构建 dist，**不在本仓库**）是按上游 Java 的响应
 
 全面复核 Web API 输出字段名（对照上游 Java 控制器与前端读取字段），修复一类
 「字段名/结构不一致导致前端静默显示 0 或空白」的问题：
+
 - `statistic/analysis/field`：`key`→`data`、`value`→`count`（对齐 `UniversalFieldNumResult`）
 - `bans/ranks`：`address`→`peerIp`（对齐 `rankTable` 读取）
 - `chart/traffic`：重塑为数组 `{timestamp, dataOverallDownloaded, dataOverallUploaded}`
@@ -785,6 +832,7 @@ WebUI（上游预构建 dist，**不在本仓库**）是按上游 Java 的响应
 前两批契约测试对部分端点只断言 HTTP 200，未断言字段名，导致三类生产缺陷连续漏网
 （`peerBlockRate` 恒 0.00%、`ranks` 的 `address`、`downloaders/{id}/torrents` 缺
 `rtUploadSpeed`）。本批新增 5 个用例，对**前端实际读取**的字段集合做全等断言：
+
 - `statistic/counter` 字段全等 + 显式断言旧字段 `peerBlockRate` 不得复现
 - `peer/{ip}` 对齐 `PeerInfoDTO` 全 11 字段
 - `downloaders/{id}/torrents` 对齐 `TorrentWrapper` 全 9 字段（JSON 构造抽成
@@ -828,8 +876,6 @@ WebUI（上游预构建 dist，**不在本仓库**）是按上游 Java 的响应
 > 版本号约定：Cargo 版本号对齐上游基线（9.5.1），Rust 移植自身的发布序列以
 > `-rs.N` 后缀体现在 Git tag 与 Release 标题上。
 
-
-
 ### fix(web/gui): 构建时间异常 + 后端版本 unknown + 托盘直达实时日志
 
 - **构建时间显示 58739 年**：`compile_time` 误用毫秒（`as_millis`），前端按上游
@@ -843,8 +889,6 @@ WebUI（上游预构建 dist，**不在本仓库**）是按上游 Java 的响应
   「查看日志」按钮可达）——GUI 托盘新增「查看实时日志（浏览器）」直达；
   README 说明两种访问方式。侧边栏菜单本身属上游前端，不在此仓库改动范围。
 
-
-
 ### feat(gui): 托盘「重启服务」菜单 + 外部链接转交系统浏览器
 
 - **托盘右键新增「重启服务」**：结束 pbh 子进程并由监督线程立即拉起（约 2 秒，
@@ -855,8 +899,6 @@ WebUI（上游预构建 dist，**不在本仓库**）是按上游 Java 的响应
   系统默认浏览器打开**；修复「在 WebUI 点击外链跳走后无法返回」（此前外链会把
   整个 WebView 导航走且无返回手段）。
 - README 托盘功能清单同步更新。
-
-
 
 ### fix(web): BTN 状态卡片真实根因——缺 `webapi-btn` FeatureModule 记录
 
@@ -872,8 +914,6 @@ WebUI（上游预构建 dist，**不在本仓库**）是按上游 Java 的响应
   标签」，截图确认卡片渲染为「模块状态：已启用 / 配置文件获取成功」——不再是
   仅验证 API 返回值。
 
-
-
 ### feat(gui/web): 演练模式一键开关（GUI 托盘 + dryrun API）
 
 - **新增 `GET/PUT /api/general/dryrun`**：读写演练模式状态，PUT 落盘
@@ -882,8 +922,6 @@ WebUI（上游预构建 dist，**不在本仓库**）是按上游 Java 的响应
   API（凭据复用静默登录 token）；启动就绪后自动同步后端当前状态
 - 上游 WebUI 前端无此字段的图形开关（上游也无 dry-run 功能）——本项为 Rust 侧增强
 - 实测：PUT true → 落盘 + GET 回读一致；workspace 测试 0 失败
-
-
 
 ### fix(web): general/status 补齐内存/IP 字段，修复 BTN 状态误显示未启用
 
@@ -899,8 +937,6 @@ WebUI（上游预构建 dist，**不在本仓库**）是按上游 Java 的响应
   - `jvm.memory.heap` 从「系统内存粗略拷贝」改为**进程真实工作集**
     （`GetProcessMemoryInfo.WorkingSetSize`），`max` 为系统物理内存总量——
     「堆内存信息」不再显示整个机器内存被占用的误导值。
-
-
 
 ### fix(web): 下载器 CRUD 对齐上游 id 语义，修复「添加下载器报 DL_NOT_FOUND / 405」
 
@@ -918,8 +954,6 @@ WebUI（上游预构建 dist，**不在本仓库**）是按上游 Java 的响应
 - **实测**：POST 添加 Aria2Next（`http://localhost:29100/jsonrpc`）→ success；
   wave 后 statuses `online=true`（JSON-RPC `getVersion`/`tellActive` 均通）；
   按 UUID PATCH 更新 200；workspace 测试 0 失败。
-
-
 
 ### feat(gui/web): 原版图标 + GUI 默认路径修复 + 启动占位页 + dry-run 可配置
 
@@ -941,8 +975,6 @@ WebUI（上游预构建 dist，**不在本仓库**）是按上游 Java 的响应
   路径不一致导致 WebUI 保存的配置重启即丢；backend 现持有 `config_path`
   （`load_or_create` 返回值），写回与读取同路径。
 - **deploy.ps1**：纳入 GUI 构建与部署（此前只部署 pbh.exe）。
-
-
 
 ### feat(web): OOBE 端点与下载器扫描 + 契约测试补全（web 层全覆盖收官）
 
@@ -1336,7 +1368,8 @@ WebUI（上游预构建 dist，**不在本仓库**）是按上游 Java 的响应
 `AbstractDownloader` / `DownloaderLoginResult` / `AVScriptEngine` / `BtnNetworkOnline` 等），
 修复以下真实缺陷：
 
-**表达式引擎 / 翻译器**
+#### 表达式引擎 / 翻译器
+
 - 浮点返回值改为向零截断（对齐上游 `number.intValue()`）：此前 `round()` 会把
   `return 0.9` 误判为 BAN、`return 1.5` 误判为 SKIP；
 - 裸赋值 `x = …` **一律**改写为 `let x = …`：Aviator 语句分隔符可省略（换行即分隔），
@@ -1348,7 +1381,8 @@ WebUI（上游预构建 dist，**不在本仓库**）是按上游 Java 的响应
 - BTN 脚本注入变量对齐 `BtnNetworkOnline`：`ramStorage` → `kvStorage`；脚本展示名改为
   解析内容里的 `## @NAME`（缺省回退规则集 key）；`parse_metadata` 移入 avscript 共享。
 
-**登录冷却（LoginGate）计数口径——重写**
+#### 登录冷却（LoginGate）计数口径——重写
+
 - `LoginResult` 新增 `status` 枚举（对齐上游 `DownloaderLoginResult.Status`）；
 - 计数口径与上游 `AbstractDownloader.login()` 逐分支对齐：**只有 `INCORRECT_CREDENTIAL`
   与 `login0` 外抛异常（如 Transmission 无 try/catch）才计数**；qB / BitComet / Deluge /

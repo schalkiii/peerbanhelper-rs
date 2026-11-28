@@ -292,8 +292,8 @@ async fn btn_config(State(state): State<AppState>) -> Response {
     record_btn(&state, "CONFIG_REQUESTED");
     let base = format!("http://127.0.0.1:{}", state.port);
     Json(json!({
-        "min_protocol_version": 20,
-        "max_protocol_version": 20,
+        "min_protocol_version": 21,
+        "max_protocol_version": 21,
         "ability": {
             "heartbeat": {
                 "endpoint": format!("{base}/btn/heartbeat"),
@@ -737,7 +737,7 @@ mod tests {
         let (status, body) = call(&app, get("/btn/config")).await;
         assert_eq!(status, StatusCode::OK);
         let value: Value = serde_json::from_slice(&body).unwrap();
-        assert_eq!(value["min_protocol_version"], 20);
+        assert_eq!(value["min_protocol_version"], 21);
         assert_eq!(
             value["ability"]["heartbeat"]["endpoint"],
             "http://127.0.0.1:18080/btn/heartbeat"

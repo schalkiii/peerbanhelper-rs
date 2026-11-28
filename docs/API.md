@@ -58,9 +58,9 @@
 | GET/PUT | `/api/general/config` | 完整配置读写（保留未知键） |
 | GET/PUT | `/api/general/profile` | 同上（旧路径别名） |
 | POST | `/api/general/reload` | 重载配置 |
-| POST | `/api/general/refreshNatStatus` | 旧版 NAT 刷新入口（当前 501） |
+| POST | `/api/general/refreshNatStatus` | 旧版 NAT 刷新入口（复用 AutoSTUN 异步刷新） |
 | GET | `/api/general/checkModuleAvailable` | 模块类名/配置名是否可用 |
-| GET | `/api/general/heapdump` | 堆快照（Rust 版为占位/诊断信息） |
+| GET | `/api/general/heapdump` | Rust 无 JVM 堆转储，固定返回 501 `HEAPDUMP_NOT_SUPPORTED` |
 | GET | `/api/general/stacktrace` | 线程栈（诊断信息） |
 | GET | `/api/statistic/counter` | 检查/封禁/解封计数、封禁率、跟踪 swarm 数 |
 | GET | `/api/statistic/analysis/field` | 按字段聚合（count/sum + filter） |
@@ -84,10 +84,15 @@
 | GET | `/api/downloaders/{id}/status` | 实时状态（限速、暂停等）；`config` 为 **camelCase Web DTO**（见 docs/TESTING.md §7） |
 | GET | `/api/downloaders/{id}/torrents` | 种子列表 |
 | GET | `/api/downloaders/{id}/torrent/{torrentId}/peers` | peer 列表（含 PTR/GeoIP） |
-| GET | `/api/peer/{ip}` | peer 详情（在线 GeoIP、PTR、BTN 可用性） |
-| GET | `/api/peer/{ip}/accessHistory` | 访问历史（分页） |
-| GET | `/api/peer/{ip}/banHistory` | 封禁历史（分页） |
-| GET | `/api/peer/{ip}/btnQuery` | BTN IP 查询 |
+| GET | `/api/peer/btnLookup?query=` | BTN IP/CIDR 详情与评论权限（v9.6.0） |
+| GET | `/api/peer/btnComments?scope=&page=&pageSize=` | BTN 评论分页（v9.6.0） |
+| POST | `/api/peer/btnComments` | 创建 BTN 评论（v9.6.0） |
+| PUT/DELETE | `/api/peer/btnComments/{id}` | 编辑 / 删除 BTN 评论（v9.6.0） |
+| POST | `/api/peer/btnCommentCounts` | 批量评论计数，body 为 1–50 个 IP（v9.6.0） |
+| GET | `/api/peer/info/{ip}` | peer 详情（在线 GeoIP、PTR、BTN 可用性） |
+| GET | `/api/peer/accessHistory/{ip}` | 访问历史（分页） |
+| GET | `/api/peer/banHistory/{ip}` | 封禁历史（分页） |
+| GET | `/api/peer/btnQuery/{ip}` | BTN IP 查询 |
 | GET | `/api/torrent/query` | 种子检索（分页） |
 | GET | `/api/torrent/{infoHash}` | 种子详情 |
 | GET | `/api/torrent/{infoHash}/accessHistory` | 访问历史（分页） |
@@ -131,14 +136,14 @@
 | GET | `/api/autostun/status` | AutoSTUN 状态（enabled / 下载器 / NAT 类型，读实时配置） |
 | PUT | `/api/autostun/config` | 保存 `auto-stun.*` 并触发重载 |
 | GET | `/api/autostun/tunnels` | 隧道列表（`[{downloader, tunnel}]`） |
-| GET | `/api/autostun/tunnel/{id}/info` | 单隧道信息（未启用返回 `AUTOSTUN_NOT_SUPPORTED`） |
+| GET | `/api/autostun/tunnel/{id}/info` | 单隧道信息（不存在返回 `AUTOSTUN_TUNNEL_NOT_FOUND`） |
 | GET | `/api/autostun/tunnel/{id}/connections` | 隧道连接明细（当前恒空分页，见 SPEC §7） |
 | POST | `/api/autostun/refreshNatType` | 立即返回、异步刷新 NAT 类型 |
-| POST | `/api/autostun/restart` | 重启 AutoSTUN（当前 501） |
+| POST | `/api/autostun/restart` | 重启 AutoSTUN（等价配置重载） |
 
 > AutoSTUN 的**核心**（NAT 翻译 / TCP 隧道 / NAT 类型探测）已在
 > `pbh-core::auto_stun` 中实现并受 `ip-remapping.auto-stun.enabled` 门控；
-> 上表这组 **WebUI 管理端点尚未接线**，因此返回诚实的「未启用」状态。
+> 上表管理端点均已接线。`tunnel/{id}/connections` 仍为空分页，逐连接明细见 SPEC §7。
 
 ## 8. 非 `/api` 端点
 

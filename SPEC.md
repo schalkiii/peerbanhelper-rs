@@ -1,7 +1,7 @@
 # SPEC — PeerBanHelper-RS 功能契约（忠实重写）
 
-本文件定义 Rust 重写必须满足的行为契约，基线为上游 Java 版 v9.5.3
-（v9.5.1 → v9.5.3 的上游改动于 2026-10-28 合并；标注 **[GOLDEN]** 的行为必须有黄金测试覆盖）。
+本文件定义 Rust 重写必须满足的行为契约，基线为上游 Java 版 v9.6.0
+（v9.5.4 / v9.5.5 / v9.6.0 的上游改动于 2026-11-28 合并；标注 **[GOLDEN]** 的行为必须有黄金测试覆盖）。
 所有判定阈值、默认值、过滤条件、API 载荷均以本文件为准，实现时不得擅自更改。
 
 ---
@@ -504,7 +504,7 @@ Rust `regex` crate 的 `is_match` 是部分匹配，因此封装为 `^(?:content
   与 YAML 键名不同（`name`⇄`senderName`、`receiver`⇄`receivers`、`sendkey`⇄`sendKey`、
   `openid`⇄`openId`、`chatid`⇄`chatId`）；写路径两套键都要收，且 push 段**不做**
   `_`→`-` 归一（上游 YAML 本来就混用下划线/连字符/驼峰，转换会写坏 bark/ntfy 与自定义 header 名）。
-- **访问历史（`/api/peer/{ip}/accessHistory`、`/api/torrent/{hash}/accessHistory`）**：
+- **访问历史（`/api/peer/accessHistory/{ip}`、`/api/torrent/{hash}/accessHistory`）**：
   分页是 **1-based**（`Pageable`：`page` 缺省 1、offset=(page-1)*size，回显 `page`）；
   每条记录的 `downloader` 是 `DownloaderBasicInfo(id,name,type)` **对象**（不是裸 id 字符串），
   并含 `uploadedOffset`/`downloadedOffset`（前端增量列直接读）。
@@ -516,7 +516,7 @@ Rust `regex` crate 的 `is_match` 是部分匹配，因此封装为 `^(?:content
   （`Windows`/`Linux`/`Mac OS X`/`FreeBSD`/`Solaris`/`Other`，`api/model/status.ts:1-8`），
   否则「关于」页取不到系统图标；`version` 是操作系统版本，**不是** CPU 架构
   （拿不到时留空，不给错值）。
-- **`GET /api/peer/{ip}`**：`found = banCount>0 || torrentAccessCount>0`；`torrentAccessCount`
+- **`GET /api/peer/info/{ip}`**：`found = banCount>0 || torrentAccessCount>0`；`torrentAccessCount`
   为 `peer_records` 行数；`geo` 实时查询；`btnQueryAvailable` 取决于 `ip_query` 能力。
 - **地址解析回落 [GOLDEN]**：对等体地址解析失败时统一回落占位地址 `127.123.123.123`
   （上游 `IPAddressUtil.INVALID_ADDRESS_MISSINGNO`，在 `PeerAddress` 构造期完成），
@@ -602,14 +602,14 @@ SQLite（默认 `data/persist/peerbanhelper.db`），核心表：
 
 > **完整清单在 PLAN.md**：本节只留结构性大项。逐条带两侧 `file:line` 的缺口与修法
 > 见 [PLAN.md §4.1 与 §4.2](./PLAN.md)（后者是 2026-11-02 全量 review 的遗留项）。
-
+>
 > 上游全部规则模块（含默认启用与默认关闭）均已实现并接入流水线：
 > `ip-address-blocker`（含 GeoIP 四维度）/ `peer-id-blacklist` / `client-name-blacklist` /
 > `expression-engine` / `progress-cheat-blocker` / `multi-dialing-blocker` / `auto-range-ban` /
 > `btn` / `ip-address-blocker-rules` / `anti-vampire` / `ptr-blacklist` /
 > `idle-connection-dos-protection`。
 > 所有「需外部资源」的模块**均已忠实移植**，并在资源缺失时按上游语义降级为空操作（不封禁、不报错）。
-
+>
 > **已关闭**：~~监控数据未持久化~~ —— `active-monitoring` / `peer-analyse-service.*` 的落点已从内存实现
 > 换成 `pbh-db::DbMonitorSink`（与其余持久化共用同一个 `Database`），表结构逐条对齐上游 SQLite 迁移脚本：
 > `alert`（上游为单数表名）/ `traffic_journal_v3` / `peer_connection_metrics(_track)` / `peer_records` /
@@ -621,18 +621,21 @@ SQLite（默认 `data/persist/peerbanhelper.db`），核心表：
 > 与阈值告警的 `push:` 渠道推送。
 > （这四类模块上游即非 `RuleFeatureModule`，`check` 恒 `pass()`，**不影响任何封禁决策**。）
 
-1. **BTN 传输层已移植并接线**：`pbh-core::btn_transport` 提供配置端点握手、协议版本校验、
-   `X-BTN-ContentVersion` + 本地缓存（落 `meta` 表）、PoW captcha 与到期调度，并在 `pbh/src/main.rs`
-   接线（默认禁用 ⇒ 零网络）。abilities（`submit_*` / `heartbeat` / `ip_query` / `reconfigure`）
-   全部构造并调度；上报数据源 `pbh-db::DbBtnSubmitSource`（`history` / `tracked_swarm` / `peer_records`），
-   `GET /api/peer/{ip}/btnQuery` 已接 `BtnNetwork::query_ip`。BTN 脚本规则在
+1. **BTN 传输层已移植并接线**：`pbh-core::btn_transport` 提供配置端点握手、协议版本校验
+   （实现版本 21，可读版本 3.1）、`X-BTN-ContentVersion` + 本地缓存（落 `meta` 表）、PoW captcha
+   与到期调度，并在 `pbh/src/main.rs` 接线（默认禁用 ⇒ 零网络）。abilities（`submit_*` /
+   `heartbeat` / `ip_query` / `reconfigure`）全部构造并调度；上报数据源
+   `pbh-db::DbBtnSubmitSource`（`history` / `tracked_swarm` / `peer_records`）。
+   `GET /api/peer/btnQuery/{ip}` 接 `BtnNetwork::query_ip`；v9.6.0 新增的
+   `GET /api/peer/btnLookup`、`GET|POST /api/peer/btnComments`、
+   `PUT|DELETE /api/peer/btnComments/{id}`、`POST /api/peer/btnCommentCounts` 均已接线，
+   评论计数按 1 分钟缓存、批量最多 50 个地址，只请求未命中项。BTN 脚本规则在
    `btn.allow-script-execute: true` 时以 rhai 执行（上游默认 `false`）。
    未注入规则时恒 `pass()`（未配置 BTN 服务端的部署与上游行为一致）。
 2. **GeoIP 数据库自动更新已移植**：`pbh-core::geoip_update` 三镜像轮换下载 + XZ 解压 +
-   45 天 mtime 间隔 + 校验后原子替换，在 `GeoIpDb::load` 之前接线（对齐上游「先 updateMMDB 再 loadMMDB」）；
-   `auto-update: false` 时已存在的库不覆盖、本地缺失的库补下一次（对齐上游 `needUpdateMMDB`
-   对缺失恒 true）。数据库缺失/损坏或 `pbh.forceDisableIPDB` 时
-   四个维度全部不命中（对齐上游无库行为）。
+   45 天 mtime 间隔 + 全网络遍历校验后原子替换，在 `GeoIpDb::load` 之前接线；
+   `auto-update: false` 时已存在的库不覆盖、本地缺失的库补下一次。单个库缺失或损坏只禁用
+   该维度，其余库照常加载；`pbh.forceDisableIPDB` 时四个维度全部不命中。
 3. **AutoSTUN 次要能力已移植**：UDP NAT 类型探测（对齐 cdnbye/上游 `StunManager`，仅 WebUI/遥测展示）
    与 TCP 转发器 + 端口保活 + 友好回环映射绑定均已实现；`enabled: false`（默认）⇒ 严格 no-op。
    上传限速已落地：`Downloader` trait 暴露 `getSpeedLimiter` / `setSpeedLimiter`，
@@ -642,6 +645,7 @@ SQLite（默认 `data/persist/peerbanhelper.db`），核心表：
    见 `docs/expression-engine-migration.md`。
 
 > **已实现、且默认配置下不改变封禁语义**：
+>
 > - `expression-engine`：默认启用、默认空脚本目录 ⇒ 无封禁。
 > - `ptr-blacklist` / `idle-connection-dos-protection`：默认关闭（对齐上游 `profile.yml`），显式启用即生效。
 > - `auto-stun`：默认 `enabled: false` ⇒ 严格直通，不发起任何网络请求。

@@ -5,7 +5,7 @@
 
 ## 1. 方法论（黄金测试驱动）
 
-- **基线锁定**：以 Java v9.5.3 为行为基线（由 v9.5.1 于 2026-10-28 升级并合并上游改动）；
+- **基线锁定**：以 Java v9.6.0 为行为基线（2026-11-28 合并上游 v9.5.4 / v9.5.5 / v9.6.0 的后端改动）；
   上游新版本不自动追，按差异清单评估后合并。
 - **黄金测试先行**：每移植一个模块/适配器，先录制 Java 侧输入输出夹具
   （qB 响应 JSON、上游默认规则、逐 peer 期望决策 `expected.json`），实现必须逐决策复现。
@@ -20,8 +20,7 @@
 
 ## 2. 当前状态基线
 
-- `cargo test --workspace`：**686 个测试通过 + 1 个本机扫描用例 ignore**（28 个测试目标；覆盖 pbh-core / pbh / pbh-db /
-  pbh-web / pbh-downloader / 黄金测试与实机社区脚本）。
+- `cargo test --workspace`：**741 个测试通过 + 1 个本机扫描用例 ignore**；
 - `cargo clippy --workspace --all-targets -D warnings`：零警告。
 - 与 Java 版并行对比（同配置/同下载器/同 GeoIP）：封禁集合一致；内存实测见 README 的
   「资源占用实测」表（2026-10-28 复测：实跑 116 MB / 空载 18 MB vs Java 780–851 MB）。
@@ -82,8 +81,9 @@
 ### 3.5 GeoIP 数据库
 
 - [x] 自动更新：三镜像轮换（GitHub Releases → pbh-static.paulzzh.com → pbh-static.ghostchu.com）、
-      `.mmdb.xz` + 纯 Rust XZ 解压、45 天 mtime 周期、校验后原子替换；在 `GeoIpDb::load` 之前接线；
+      `.mmdb.xz` + 纯 Rust XZ 解压、45 天 mtime 周期、全网络遍历校验后原子替换；在 `GeoIpDb::load` 之前接线；
       `auto-update: false` 时已存在的库不覆盖、本地缺失的库补下一次（对齐上游 `needUpdateMMDB`）
+- [x] 单库容错：City / ASN / GeoCN 任一缺失或损坏只禁用该维度，其余库照常加载（对齐上游 v9.6.0）
 - [x] 更新进度上屏：`BackgroundTaskRegistry` + SSE `GET /api/tasks/live`（逐字段对齐上游
       `PBHBackgroundTaskController` 的 DTO 与状态机），更新器经进度 sink 上报各阶段
 - [x] 加载失败/`forceDisableIPDB` ⇒ 不注入 provider，四维度全不命中
@@ -102,18 +102,23 @@
 - [x] `DbMonitorSink`：`alert` / `traffic_journal_v3` / `peer_connection_metrics(_track)` /
       `peer_records` / `tracked_swarm` / `torrents` / `history`，建表、索引与语义逐条对齐上游迁移脚本
       （`*_at_start` 不可变、聚合闭区间、CASE upsert、清理边界等）
+- [x] 封禁历史异步落库：单 worker 队列（对齐上游 `PersistMetrics.asyncWriteIOExecutor`），
+      ban wave 不等待 SQLite；退出前排空，避免丢最后一批记录
 - [x] 告警推送 9 渠道 + 阈值/冷却告警走 push（`publishAlert(push=true)` 语义）
 
 ### 3.8 BTN 网络
 
-- [x] 传输层：配置端点握手、协议版本校验（实现版本 20，遗留/现代 abilities 分支）、
+- [x] 传输层：配置端点握手、协议版本校验（实现版本 21 / 可读版本 3.1，遗留/现代 abilities 分支）、
       `X-BTN-ContentVersion` + 本地缓存（`meta` 表 ≈ `metadataDao`）、PoW captcha、
       各 ability 独立调度（`interval` / `random_initial_delay`，游标成功后推进）与 600s 重试节流；
       `std::thread` + 阻塞客户端驱动，默认禁用 ⇒ 不起线程、零请求
 - [x] 上报能力：`submit_bans`（`history` 表游标分页）/ `submit_swarm`（`tracked_swarm` 二元游标）/
       `submit_histories`（`peer_records` 时间游标 + 30 天饱和）/ `heartbeat`（multi_if）/
       `ip_query` / `reconfigure`；`ban-for-disconnect` 不落 `history`（对齐 `PersistMetrics`）
-- [x] `GET /api/peer/{ip}/btnQuery` 经 `SharedBtnNetwork`；`btn.allow-script-execute` 脚本规则（rhai）
+- [x] v9.6.0 BTN IP 查询与评论：`btnLookup` / `btnComments` / `btnCommentCounts`，
+      评论计数 1 分钟缓存、最多 50 个地址、只请求未命中项；上游错误码按 400/409/429、
+      401/403/404→422、其余→502 映射
+- [x] `GET /api/peer/btnQuery/{ip}` 经 `SharedBtnNetwork`；`btn.allow-script-execute` 脚本规则（rhai）
 
 ### 3.9 Web 后端
 
@@ -186,7 +191,7 @@
 4. ~~**`auto-stun` / `stun.*` 键路径不一致**~~ —— 已修复：`AppConfig` 建模顶层
    `auto-stun:` / `stun:`，`normalize_upstream()` 把它们并入 `ip-remapping.auto-stun`
    （顶层优先）并在保存时移除别名，搬 Java 的 config.yml 不再静默失效。
-   `stun.available-test` 仍未消费（见第 13 条）。
+   `stun.available-test` 已由 AutoSTUN 管理器消费。
 5. ~~**`proxy.setting` 数值语义**~~ —— 已修复：`1` ⇒ HTTP、`2` ⇒ SOCKS5（按上游代码），
    `0` 保留环境为有意差异，见 §4.1 第 1 条。
 6. ~~**不可解析 IP 的回落缺失**~~ —— 已修复：新增 `iputil::parse_addr_or_invalid`
@@ -199,9 +204,7 @@
    `unban_peers`，wave 在 `removed` 非空时先解封再整份替换，对齐 `BitComet.java:554-556`）；
    ~~④ Deluge 每个 RPC 前重复 `auth.login`~~ 已修复（会话由 `login()` 建立，
    RPC 只在「Not authenticated」时重登重试一次）。
-   仍缺：② `getBTProtocolPort/setBTProtocolPort` 全缺但仍声明
-   `LIVE_UPDATE_BT_PROTOCOL_PORT`（上游 `BTStunInstance.java:119-121` 会改监听端口）；
-   ③ `/api/utilities/replaceTracker` 整套缺失（需 trait 增 `getTrackers`/`setTrackers`/
+   仍缺：③ `/api/utilities/replaceTracker` 整套缺失（需 trait 增 `getTrackers`/`setTrackers`/
    `getAllTorrents`）。
 9. ~~**`raw_ip` 口径**~~ —— 已核对并修正：上游这四个适配器构造 `PeerAddress` 时
    rawIp 传的都是**裸 IP**（`TRPeer.java:20`、`Deluge.java:143`、`BiglyBT.java:394`、
@@ -221,7 +224,7 @@
     封禁列表**无条件**过滤 `excludeFromDisplay`（`PBHBanController.java:190-193`）、
     日志条目键改为前端模型读取的 `offset`。
 13. **上游有、本移植未建模的配置（低）**：`pbh-plus-key`、`server.external-webui`、`gui`、
-    `stun.available-test`、`database.host/port/username/password/database`（MySQL/PG，属扩展项）。
+    `database.host/port/username/password/database`（MySQL/PG，属扩展项）。
     ~~`pbh.demoMode` / `pbh.apiToken` / `pbh.log.level`~~ 已接线；
     ~~`ip-database.account-id` / `license-key` 模板缺项~~ 已核对：**上游模板同样没有这两项**
     （代码按可选键读取，缺省即空），本移植模板与上游一致，无需补。
@@ -323,7 +326,7 @@
 - **不移植上游死代码**：如 `peer-name-blocker-rules`（上游整个文件被注释且未注册）、
   WebSocket 实时推送（上游 v9.5.1 已弃用，实际走 SSE，已对齐）。
 - **不复刻上游缺陷**：见 §4.2（GeoIP 更新截断、每轮重复登录等——Rust 侧按正确语义实现）。
-- **上游版本跟进**：基线 v9.5.3（2026-10-28 合并 v9.5.2 / v9.5.3）；不自动追新，按差异清单逐条评估后合并，合并记录见 CHANGELOG。
+- **上游版本跟进**：基线 v9.6.0（2026-11-28 合并 v9.5.4 / v9.5.5 / v9.6.0）；不自动追新，按差异清单逐条评估后合并，合并记录见 CHANGELOG。
 - **不引入额外默认依赖**：默认部署只依赖 SQLite 与单二进制；MySQL/PG 等仅作为显式扩展项。
 
 ## 6. 风险与对策

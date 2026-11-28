@@ -1,7 +1,7 @@
 # 测试覆盖矩阵与用例清单
 
-> 生成于 2026-09-25（commit ca3ef8a 之后），2026-10-25 增量核对。统计口径：
-> `cargo test --workspace -- --list`，共 **28 个测试目标、686 个用例**
+> 2026-11-28 按上游 v9.6.0 增量核对。统计口径：
+> `cargo test --workspace`，共 **741 个用例通过**
 >（另有 1 个本机端口扫描用例默认 `ignore`）。
 >
 > **覆盖率工具限制**：Windows GNU 工具链缺少 `profiler_builtins`，`cargo llvm-cov` 无法运行；
@@ -27,16 +27,16 @@
 
 | 模块 | L1 单元 | L2 黄金 | L3/L4 | L5 对跑 | 小计 |
 |---|---|---|---|---|---|
-| btn（传输层/ability/上报）| ✅ 56 | — | — | ✅ btn mock（新增）| 61 |
+| btn（传输层/ability/上报）| ✅ 63（含 v9.6.0 查询/评论/计数缓存与错误映射） | — | — | ✅ btn mock（新增）| 68 |
 | monitor（监控模块宿主）| ✅ 55（含缓存淘汰回归）| — | — | n/a¹ | 55 |
 | downloader（qb/tr/aria2/biglybt/bitcomet/deluge）| ✅ 91+ | — | ✅ 20 | ✅ sample | 118 |
-| geoip（IPDB/GeoCN/更新器）| ✅ 37 | — | — | n/a² | 37 |
+| geoip（IPDB/GeoCN/更新器）| ✅ 39（含单库损坏容错、非 XZ 校验、完整网络遍历） | — | — | n/a² | 39 |
 | remap / 地址翻译 | ✅ 24+ | ✅ 8 | — | ✅ matrix | 36 |
 | core 其它（iputil/pipeline/i18n/banlist/auto_stun…）| ✅ 105+ | ✅ 13+ | — | — | ~125 |
 | db（schema/history/torrents/统计）| ✅ 26 | — | — | ✅ compare_dualrun | 31 |
 | config（AppConfig/上游布局）| ✅ 15 | ✅ 1 | ✅ 2 | — | 18 |
 | string_blacklist（client/peer-id）| ✅ 3 | ✅ 12 | — | ✅ matrix | 15 |
-| web（API/鉴权/任务/契约）| ✅ 50（含 WebUI 端点契约全量校验 + 字段级契约 + SPA 静态资源回归）| — | — | n/a | 50 |
+| web（API/鉴权/任务/契约）| ✅ 67（含 WebUI 端点契约全量校验 + 字段级契约 + SPA 静态资源回归 + BTN 评论 CRUD/错误映射） | — | — | n/a | 67 |
 | progress_cheat（PCB）| ✅ 1 | ✅ 11 | — | ✅ rewind/desync/excessive | 12 |
 | expression_engine | ✅ 11 | ✅ 6 | — | n/a³ | 17 |
 | ip_blacklist | ✅ 9 | ✅ 1 | — | ✅ matrix | 10 |
@@ -57,7 +57,7 @@
 Java 侧不存在该判定——对跑无从比对；L1/L2 已覆盖规则匹配与缓存，Rust 默认 `enabled: false`
 与上游一致。
 ⁵ BTN 对跑经 mockqb 的 BTN mock 完成：注入 `btn.config-url → http://127.0.0.1:18080/btn/config`，
-mockqb 提供 config（protocol 20/20、heartbeat/submit_bans/ip_denylist 三个 ability、endpoint 回指
+mockqb 提供 config（protocol 21/21、heartbeat/submit_bans/ip_denylist 三个 ability、endpoint 回指
 自身）并录制上报事件；对跑断言两侧 config 请求、heartbeat 上报（20B 逐字）、denylist 同步全部「共有」。
 
 ## 3. mock 对跑用例清单（`crates/pbh-mockqb/fixtures/`）
@@ -126,6 +126,7 @@ release）窗口 11.3h 对账——**module-mismatch 为 0**（修复前 26 条�
 数月级稳定性风险大幅收敛；内存/句柄无泄漏迹象（采样持续记录 RSS）。
 
 **冻结静态审计（2026-10-06，排除清单）**：
+
 - HTTP 超时齐备：下载器 `connect_timeout + timeout`（http.rs:118-119）、
   BTN `callTimeout 60s`（btn_transport/mod.rs:282）——排除「无超时 HTTP 永久阻塞」
 - 清理分支锁序干净：pcb 清理（main.rs:654-667）`store.lock` 与 `db.cleanup_pcb`
@@ -176,20 +177,9 @@ Actions Secrets，COS 上传缺 `TENCENT_CLOUD_COS_PBH_STATIC_*` 密钥必失败
 
 | 编号 | 事项 | 状态 |
 |---|---|---|
-| ~~pending-1~~ | ~~PCB 过量下载累计在 `BanForDisconnect` 后翻倍~~ **已解除（2026-09-25）**：
-   补充取证证实 **Java 同样封禁 `.92`**（经全量重放下发，`BanForDisconnect` 静默不打
-   封禁日志导致此前误判"Java 不封"）。1.8G = fastPcbTest 断开重连后重计的
-   **共同上游语义**，两侧封禁集合逐字一致 | ✅ 已验证一致 |
-| ~~pending-2~~ | ~~`idle_protection` 对跑~~ **已补齐并一致（2026-09-25）**：
-   `idle_protection.json`（做种 torrent + 恒 0 速度 + 恒 progress，加速参数
-   speed 1e9 / max-idle 3s 注入），两侧同波命中 `idleTimeout`，封禁集合一致。
-   教训：fixture 需遵守模块前置语义——progress 非 0 会在
-   `reset-on-status-change` 量纲（×100）下每波重置计时 | ✅ 一致 |
-| ~~pending-3~~ | ~~Java OOBE 覆盖注入的 profile~~ **已根治（2026-09-25）**：
-   双修复——① OOBE body 缺 `basicAuth` 对象导致
-   `QBittorrentConfigImpl.saveToYaml` NPE、下载器无法持久化（补空对象）；
-   ② 改为二段启动（OOBE 完成后停 Java → 重新注入 → 二段启动跑波，
-   顺序消除 OOBE 的 profile 覆盖）| ✅ 已根治 |
+| ~~pending-1~~ | ~~PCB 过量下载累计在 `BanForDisconnect` 后翻倍~~ **已解除（2026-09-25）**：补充取证证实 **Java 同样封禁 `.92`**（经全量重放下发，`BanForDisconnect` 静默不打封禁日志导致此前误判"Java 不封"）。1.8G = fastPcbTest 断开重连后重计的 **共同上游语义**，两侧封禁集合逐字一致 | ✅ 已验证一致 |
+| ~~pending-2~~ | ~~`idle_protection` 对跑~~ **已补齐并一致（2026-09-25）**：`idle_protection.json`（做种 torrent + 恒 0 速度 + 恒 progress，加速参数 speed 1e9 / max-idle 3s 注入），两侧同波命中 `idleTimeout`，封禁集合一致。教训：fixture 需遵守模块前置语义——progress 非 0 会在 `reset-on-status-change` 量纲（×100）下每波重置计时 | ✅ 一致 |
+| ~~pending-3~~ | ~~Java OOBE 覆盖注入的 profile~~ **已根治（2026-09-25）**：双修复——① OOBE body 缺 `basicAuth` 对象导致 `QBittorrentConfigImpl.saveToYaml` NPE、下载器无法持久化（补空对象）；② 改为二段启动（OOBE 完成后停 Java → 重新注入 → 二段启动跑波，顺序消除 OOBE 的 profile 覆盖）| ✅ 已根治 |
 | pending-4 | `ptr_blacklist` 无对跑用例（需 PTR 服务器 mock，成本较高、单元已覆盖解析与缓存）| 🟡 待补 |
 
 ### 4.4 2026-10-25 全量 review 新增回归
@@ -241,7 +231,7 @@ Actions Secrets，COS 上传缺 `TENCENT_CLOUD_COS_PBH_STATIC_*` 密钥必失败
 | BTN | ✅ | 传输层/ability/上报 61 用例；长跑实机启用中 |
 | WebUI | ✅/🟡 | 后端 API + 静态托管已就绪；**前端需复制上游 `webui/dist` 到 `data/static`**（部署步骤，非代码缺口） |
 | 迁移方式 | ✅ | 复制 Java `data` 目录 → 替换进程；配置/DB/GeoIP 库原样可用 |
-| 稳定性 | 🟡 | 实机长跑 10.9 天中发生两次冻结（8.5h 已修；36h 新发：整进程 CPU 归零但 web 线程存活，minidump 已取证 	arget/live/pbh-frozen-1006-001212.dmp）；冻结根因分析为生产替代前置项，已用含修复的 release 重启 |
+| 稳定性 | 🟡 | 实机长跑 10.9 天中发生两次冻结（8.5h 已修；36h 新发：整进程 CPU 归零但 web 线程存活，minidump 已取证  arget/live/pbh-frozen-1006-001212.dmp）；冻结根因分析为生产替代前置项，已用含修复的 release 重启 |
 | 自更新 | ❌ | PBH 自身更新器未移植（Java 有），需手动替换二进制 |
 | OOBE 向导 | 🟡 | Rust 无向导页（首启生成 token），迁移场景不受影响 |
 
@@ -311,4 +301,3 @@ import 后的全部 `api/...` 字面量），否则新端点不在门禁覆盖�
 | `basicAuth` 始终回显为对象（未配置时为 `{user:"",pass:""}`） | `…::web_json_always_emits_basic_auth_object` |
 | 前端 camelCase 保存体往返（不再静默重置 `verify-ssl` / `ignore-private`） | `…::frontend_camel_case_payload_round_trips` |
 | YAML 规范键为 kebab-case（`verify-ssl` 为上游名，`verify-tls` 旧别名仍可读） | `…::yaml_kebab_keys_are_canonical_and_legacy_alias_kept` |
-

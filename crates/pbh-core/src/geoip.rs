@@ -97,6 +97,7 @@ use serde::Deserialize;
 use std::collections::{BTreeMap, HashSet};
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
+use std::sync::RwLock;
 
 // ---------------------------------------------------------------- IPGeoData
 
@@ -420,9 +421,7 @@ pub enum GeoIpError {
 /// MaxMind-DB reader（≈ 上游 `IPDB` 的三份 mmdb 句柄）。
 ///
 /// 字段保持 `Option` 以保留上游的 `if (mmdbXxx == null) return null;` 分支；
-/// [`GeoIpDb::load`] 会一次性打开三份数据库，任一份缺失/损坏都会返回 `Err`——
-/// 这与上游一致（`IPDB` 构造函数中任何 IOException 都会让 `IPDBManager.ipdb` 保持 `null`，
-/// 进而使四个维度全部不命中）。
+/// [`GeoIpDb::load`] 逐库尝试打开，单份缺失或损坏只禁用该维度，其余维度照常。
 #[derive(Debug)]
 pub struct GeoIpDb {
     city: Option<Reader<Vec<u8>>>,
@@ -481,26 +480,21 @@ impl GeoIpDb {
         })
     }
 
-    /// 容错版 `open_reader`：对齐上游「单个库损坏只让该维度失效，其余维度照常」的语义
-    /// （用例 `missing_database_keeps_other_dimensions` 验证此行为），同时维持本移植
-    /// 「文件/目录不存在 ⇒ 整体返回 Err、由调用方退化为不注入 provider」的契约
-    /// （用例 `load_missing_directory_is_err_and_never_panics`）。
-    ///
-    /// 区分逻辑：路径不存在 ⇒ 按原 `open_reader` 传播 `Err`（维持 Err 契约）；
-    /// 路径存在但解析失败（损坏）⇒ 吸收为 `None`（只废该维度）。
+    /// 是否至少加载了一份 IP 数据库（后台更新失败时避免用空库替换旧库）。
+    pub fn has_any_database(&self) -> bool {
+        self.city.is_some() || self.asn.is_some() || self.geo_cn.is_some()
+    }
+
+    /// 容错版 `open_reader`：对齐上游 `loadMMDB` 的逐库 catch——缺失或损坏都只禁用该维度。
     fn open_reader_tolerant(path: Option<&Path>) -> Result<Option<Reader<Vec<u8>>>, GeoIpError> {
         let Some(path) = path else {
             return Ok(None);
         };
-        if !path.exists() {
-            // 文件缺失：维持「缺少即 Err」契约，交给调用方决定降级
-            return open_reader(Some(path));
-        }
         match Reader::open_readfile(path) {
             Ok(reader) => Ok(Some(reader)),
             Err(source) => {
                 tracing::warn!(
-                    "GeoIP 库读取失败，该维度将不可用（其余维度不受影响）：{} ({source})",
+                    "GeoIP 库缺失或读取失败，该维度将不可用（其余维度不受影响）：{} ({source})",
                     path.display(),
                     source = source
                 );
@@ -679,22 +673,46 @@ impl GeoIpDb {
     }
 }
 
-impl GeoIpProvider for GeoIpDb {
-    fn query(&self, ip: IpAddr) -> Option<IpGeoData> {
-        Some(self.query_geo(ip))
+/// 可热替换的 GeoIP provider（≈ 上游 `IPDBManager.ipdb` 的异步发布）。
+#[derive(Debug, Default)]
+pub struct SharedGeoIp {
+    inner: RwLock<Option<GeoIpDb>>,
+}
+
+impl SharedGeoIp {
+    pub fn new(db: Option<GeoIpDb>) -> Self {
+        Self {
+            inner: RwLock::new(db),
+        }
+    }
+
+    pub fn replace(&self, db: GeoIpDb) {
+        if let Ok(mut slot) = self.inner.write() {
+            *slot = Some(db);
+        }
+    }
+
+    pub fn has_any_database(&self) -> bool {
+        self.inner
+            .read()
+            .ok()
+            .and_then(|slot| slot.as_ref().map(GeoIpDb::has_any_database))
+            .unwrap_or(false)
     }
 }
 
-/// 打开单个 mmdb；`None` 路径表示不加载该库（对齐上游可空字段）。
-fn open_reader(path: Option<&Path>) -> Result<Option<Reader<Vec<u8>>>, GeoIpError> {
-    match path {
-        None => Ok(None),
-        Some(path) => Reader::open_readfile(path)
-            .map(Some)
-            .map_err(|source| GeoIpError::Open {
-                path: path.to_path_buf(),
-                source,
-            }),
+impl GeoIpProvider for SharedGeoIp {
+    fn query(&self, ip: IpAddr) -> Option<IpGeoData> {
+        self.inner
+            .read()
+            .ok()
+            .and_then(|slot| slot.as_ref().map(|db| db.query_geo(ip)))
+    }
+}
+
+impl GeoIpProvider for GeoIpDb {
+    fn query(&self, ip: IpAddr) -> Option<IpGeoData> {
+        Some(self.query_geo(ip))
     }
 }
 
@@ -903,13 +921,53 @@ mod tests {
     use super::*;
 
     #[test]
-    fn load_missing_directory_is_err_and_never_panics() {
+    fn load_missing_databases_returns_empty_provider() {
         let dir = std::env::temp_dir().join("pbh-core-geoip-does-not-exist");
-        let result = GeoIpDb::load(&dir);
-        assert!(
-            result.is_err(),
-            "缺少 mmdb 时必须返回 Err，由调用方退化为「不注入 provider」"
-        );
+        let db = GeoIpDb::load(&dir).expect("单个库缺失不应阻止其他库加载");
+        let geo = db.query_geo("1.2.3.4".parse().unwrap());
+        assert!(geo.city.is_none());
+        assert!(geo.country.is_none());
+        assert!(geo.as_data.is_none());
+        assert!(geo.network.is_none());
+    }
+
+    #[test]
+    fn single_corrupt_database_keeps_other_dimensions() {
+        for corrupt in [CITY_MMDB, ASN_MMDB, GEOCN_MMDB] {
+            let dir = std::env::temp_dir().join(format!(
+                "pbh-core-geoip-single-corrupt-{}-{}",
+                std::process::id(),
+                corrupt
+            ));
+            let _ = std::fs::remove_dir_all(&dir);
+            let geoip_dir = dir.join(GEOIP_DIR);
+            std::fs::create_dir_all(&geoip_dir).unwrap();
+            for (database_type, file_name) in [
+                ("GeoLite2-City", CITY_MMDB),
+                ("GeoLite2-ASN", ASN_MMDB),
+                ("GeoCN", GEOCN_MMDB),
+            ] {
+                std::fs::write(
+                    geoip_dir.join(file_name),
+                    crate::geoip_update::tests::minimal_mmdb(database_type),
+                )
+                .unwrap();
+            }
+            std::fs::write(geoip_dir.join(corrupt), b"corrupt").unwrap();
+
+            let db = GeoIpDb::load(&dir).unwrap();
+            let geo = db.query_geo("1.2.3.4".parse().unwrap());
+            if corrupt == CITY_MMDB {
+                assert!(geo.city.is_none() && geo.country.is_none());
+                assert!(geo.as_data.is_some(), "ASN 库应仍可用");
+            } else if corrupt == ASN_MMDB {
+                assert!(geo.as_data.is_none() && geo.network.is_none());
+                assert!(geo.country.is_some(), "City 库应仍可用");
+            } else {
+                assert!(geo.country.is_some() && geo.as_data.is_some());
+            }
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 
     #[test]

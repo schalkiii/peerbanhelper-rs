@@ -38,6 +38,7 @@ use crate::banlist::BanList;
 use crate::modules::btn::{BtnIpAbility, BtnNetworkOnline, BtnRuleset, BtnTransport};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+use std::io::Read;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -45,14 +46,20 @@ use tracing::{debug, error, info, warn};
 
 // ------------------------------------------------------------ 常量（对齐上游）
 
-/// 上游 `Main.PBH_BTN_PROTOCOL_IMPL_VERSION = 20`；`useLegacyAbilities = min_protocol_version < 20`。
-pub const BTN_PROTOCOL_IMPL_VERSION: i32 = 20;
+/// 上游 `Main.PBH_BTN_PROTOCOL_IMPL_VERSION = 21`；`useLegacyAbilities = min_protocol_version < 20`。
+pub const BTN_PROTOCOL_IMPL_VERSION: i32 = 21;
+
+/// 上游 `Main.PBH_BTN_PROTOCOL_READABLE_VERSION = "3.1"`。
+pub const BTN_PROTOCOL_READABLE_VERSION: &str = "3.1";
 
 /// 上游 `BtnNetwork.RETRY_PERIOD_SECONDS = 600`（配置握手失败后的重试间隔，秒）。
 pub const RETRY_PERIOD_SECONDS: i64 = 600;
 
 /// 上游 `BtnNetwork.setupHttpClient()` 的 `callTimeout(Duration.ofMinutes(1))`。
 pub const CALL_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// BTN 响应体上限：正常规则/查询响应远小于此值，异常上游不得无限占用内存。
+pub const MAX_BTN_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
 
 /// 上游 `Main.getUserAgent()`；本移植无版本信息提供者，用与 `geoip_update` 一致的 UA。
 pub const BTN_USER_AGENT: &str = "PeerBanHelper-RS";
@@ -182,6 +189,8 @@ pub enum BtnHttpMethod {
     #[default]
     Get,
     Post,
+    Put,
+    Delete,
 }
 
 /// 一次 BTN 请求（对齐 okhttp3 `Request`：URL + 方法 + 请求头 + gzip 请求体）。
@@ -193,7 +202,7 @@ pub struct BtnHttpRequest {
     pub url: String,
     pub method: BtnHttpMethod,
     pub headers: Vec<(String, String)>,
-    /// POST 请求体（已 gzip 压缩的字节）；GET 时为 `None`。
+    /// POST 请求体字节；是否 gzip 由调用方通过 `Content-Encoding` 声明。
     pub body: Option<Vec<u8>>,
 }
 
@@ -214,6 +223,24 @@ impl BtnHttpRequest {
             method: BtnHttpMethod::Post,
             headers: Vec::new(),
             body: Some(body),
+        }
+    }
+
+    pub fn put(url: impl Into<String>, body: Vec<u8>) -> Self {
+        Self {
+            url: url.into(),
+            method: BtnHttpMethod::Put,
+            headers: Vec::new(),
+            body: Some(body),
+        }
+    }
+
+    pub fn delete(url: impl Into<String>) -> Self {
+        Self {
+            url: url.into(),
+            method: BtnHttpMethod::Delete,
+            headers: Vec::new(),
+            body: None,
         }
     }
 
@@ -297,11 +324,19 @@ impl BtnHttpClient for ReqwestBlockingHttpClient {
                 }
                 builder
             }
+            BtnHttpMethod::Put => {
+                let mut builder = self.client.put(&request.url);
+                if let Some(body) = &request.body {
+                    builder = builder.body(body.clone());
+                }
+                builder
+            }
+            BtnHttpMethod::Delete => self.client.delete(&request.url),
         };
         for (name, value) in &request.headers {
             builder = builder.header(name, value);
         }
-        let response = builder.send()?;
+        let mut response = builder.send()?;
         let status = response.status().as_u16();
         let mut headers = BTreeMap::new();
         for (name, value) in response.headers() {
@@ -310,7 +345,19 @@ impl BtnHttpClient for ReqwestBlockingHttpClient {
                 value.to_str().unwrap_or_default().to_string(),
             );
         }
-        let body = response.text()?;
+        let mut body = Vec::new();
+        let mut buffer = [0u8; 8192];
+        loop {
+            let read = response.read(&mut buffer)?;
+            if read == 0 {
+                break;
+            }
+            if body.len().saturating_add(read) > MAX_BTN_RESPONSE_BYTES {
+                anyhow::bail!("BTN response body exceeds {MAX_BTN_RESPONSE_BYTES} bytes");
+            }
+            body.extend_from_slice(&buffer[..read]);
+        }
+        let body = String::from_utf8_lossy(&body).into_owned();
         Ok(BtnHttpResponse {
             status,
             body,

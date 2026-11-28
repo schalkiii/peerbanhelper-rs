@@ -7,7 +7,7 @@
 
 ## 1. 设计约束
 
-- **行为对齐上游**：Java PeerBanHelper v9.5.3 是唯一行为标准；判定、配置字段、
+- **行为对齐上游**：Java PeerBanHelper v9.6.0 是唯一行为标准；判定、配置字段、
   下载器 API 语义都要逐 peer 一致，差异由 `pbh-golden` 的黄金测试捕获。
 - **前端原样复用**：WebUI 使用上游 `webui/dist`，Rust 只负责提供同形 API 与静态资源；
   前端问题在服务端修，不 fork 前端。
@@ -15,7 +15,7 @@
 
 ## 2. Crate 依赖
 
-```
+```text
 pbh (bin)  ──►  pbh-web (axum API + 静态托管)
    │                │
    │                ├──► pbh-db (SQLite)
@@ -46,7 +46,7 @@ pbh (bin)  ──►  pbh-web (axum API + 静态托管)
 3. **判定**：`pbh-core/src/pipeline.rs` 顺序执行 `RuleModule`，按上游 `PeerAction`
    优先级聚合；bypass 地址直接跳过。
 4. **处置**：对 `BAN` / `BAN_FOR_DISCONNECT`：
-   - 写入内存 `BanList` 与 `history` 表（`BAN_FOR_DISCONNECT` 不落库）；
+   - 写入内存 `BanList`，封禁历史投递到有界异步队列（`BAN_FOR_DISCONNECT` 不落库）；
    - 下发下载器封禁；累计 metrics；更新 live 快照供 WebUI 读取；
    - 若开启 `lookup.dns-reverse-lookup`，把 PTR 回填任务投递到固定大小 worker 池，
      完成后异步写回 `banMetadata.reverseLookup`（不阻塞 wave）。
@@ -60,7 +60,9 @@ anti-vampire、multi-dialing、idle-protection、ip/string/ptr 黑名单、BTN�
 | 执行体 | 说明 |
 |---|---|
 | tokio 主 runtime | `#[tokio::main]`；wave 定时循环、web 服务、规则订阅刷新都跑在这里 |
-| `spawn_blocking` | GeoIP 更新、Web 侧 PTR 查询等阻塞操作 |
+| `spawn_blocking` | GeoIP 后台更新、Web 侧 SQLite/PTR 查询等阻塞操作 |
+| GeoIP provider | `SharedGeoIp` 启动先加载旧库，后台更新完成后热替换；更新失败保留旧库 |
+| HistoryWriter | `pbh/src/history_writer.rs`：单 OS 线程 + 有界队列；wave 不等待 SQLite，退出前 flush 并报告未排空/丢弃 |
 | PTR worker 池 | `pbh-core/src/ptr.rs`：wave 回填 4 线程 + 系统解析器 4 线程，队列表线程数恒定 |
 | BTN transport | 独立 OS 线程（长轮询/提交不占 tokio worker） |
 | GUI 壳 | `pbh-gui` 进程监视并拉起 `pbh.exe`；附加模式下只开壳 |

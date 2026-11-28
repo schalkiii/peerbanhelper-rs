@@ -3,6 +3,7 @@ mod backend;
 mod btn_legacy;
 mod config;
 mod ecoqos;
+mod history_writer;
 mod monitor;
 mod push;
 mod ring;
@@ -11,13 +12,14 @@ mod submodule;
 mod wave;
 
 use clap::Parser;
+use history_writer::HistoryWriter;
 use pbh_core::banlist::BannedRecord;
 use pbh_core::btn_transport::{
     now_millis, BtnHttpClient, BtnMetadataStore, BtnNetwork, BtnNetworkConfig, BtnSubmitSource,
     ReqwestBlockingHttpClient, SharedBtnNetwork,
 };
 use pbh_core::config::IpRuleListConfig;
-use pbh_core::geoip::{geoip_force_disabled, GeoIpDb, GeoIpProvider};
+use pbh_core::geoip::{geoip_force_disabled, GeoIpDb, GeoIpProvider, SharedGeoIp};
 use pbh_core::modules::progress_cheat::PcbEntityKind;
 use pbh_core::modules::{BtnNetworkOnline, MonitorSink, ProgressCheatBlocker};
 use pbh_db::{Database, DbBtnSubmitSource, DbMetadataStore, DbMonitorSink};
@@ -218,71 +220,68 @@ async fn main() -> anyhow::Result<()> {
     info!("已加载 {} 个下载器", built_entries.len());
     let entries: Arc<Mutex<Vec<DownloaderEntry>>> = Arc::new(Mutex::new(built_entries));
 
-    // GeoIP 数据源（对齐上游 `@Autowired IPDBManager`）：
-    // `pbh.forceDisableIPDB` 打开、或 `<data>/ipdb/geoip/*.mmdb` 缺失/损坏时不注入 provider，
-    // 此时 `ip-address-blocker` 的 asn / region / city / net-type 四个维度全部不命中
-    //（与上游 IPDB 初始化失败的降级行为一致）。
-    // 后台任务注册表（对齐上游 `BackgroundTaskManager`）：GeoIP 更新进度经
-    // `GeoIpTaskAdapter` 映射为 `Lang.IPDB_DOWNLOAD_MMDB` 任务，WebUI 经 SSE
-    // `GET /api/tasks/live` 读取（对齐上游 `PBHBackgroundTaskController`）。
+    // GeoIP 数据源（对齐上游 `IPDBManager`）：先用旧库立即启动，后台更新完成后热替换。
+    // 单个库缺失/损坏只禁用该维度；`forceDisableIPDB` 打开时不注入 provider。
     let background_tasks = Arc::new(pbh_web::BackgroundTaskRegistry::new());
     let geo: Option<Arc<dyn GeoIpProvider>> = if geoip_force_disabled() {
         info!("pbh.forceDisableIPDB 已打开，跳过 GeoIP 数据库加载");
         None
     } else {
         let ipdb_dir = data_dir.join("ipdb");
+        let initial = GeoIpDb::load(&ipdb_dir).ok();
+        if initial.as_ref().is_some_and(GeoIpDb::has_any_database) {
+            info!("GeoIP 数据库已加载: {}", ipdb_dir.display());
+        } else {
+            info!("GeoIP 数据库尚不可用，等待后台更新");
+        }
+        let shared = Arc::new(SharedGeoIp::new(initial));
+        let geo: Arc<dyn GeoIpProvider> = shared.clone();
         let geoip_task_adapter = Arc::new(pbh_web::GeoIpTaskAdapter::new(background_tasks.clone()));
         let geoip_progress_sink = geoip_task_adapter.sink();
-        // GeoIP 数据库自动更新（对齐上游 `IPDBManager#setupIPDB` → `IPDB` 构造函数的
-        // 「先 updateMMDB 再 loadMMDB」：更新完成后再加载，本次启动即可用上新库）。
-        // 镜像顺序、`.mmdb.xz` + XZ 解压、45 天 mtime 间隔、原子替换均见 `geoip_update`。
-        // 对齐上游 `IPDB` 构造函数：无论 `auto-update` 开关，启动都先跑一次更新检查——
-        // `auto-update: true` 按 45 天 mtime 周期刷新；`auto-update: false` 时上游对
-        // 「本地缺失」的库仍会下载一次（`needUpdateMMDB` 对缺失恒 true），已存在的库不覆盖；
-        // 库齐全且未过期时零网络请求。更新跑在阻塞线程上，`reqwest::blocking` 不会踩 tokio runtime。
-        {
-            let updater_dir = ipdb_dir.clone();
-            let updater_config = cfg.ip_database.clone();
-            match tokio::task::spawn_blocking(
+        let updater_dir = ipdb_dir.clone();
+        let task_dir = updater_dir.clone();
+        let updater_config = cfg.ip_database.clone();
+        tokio::spawn(async move {
+            let report = tokio::task::spawn_blocking(
                 move || -> anyhow::Result<pbh_core::geoip_update::UpdateReport> {
                     let http = pbh_core::geoip_update::ReqwestBlockingHttpClient::new()?;
-                    let updater = pbh_core::geoip_update::GeoIpUpdater::new(
-                        updater_dir,
+                    let mut updater = pbh_core::geoip_update::GeoIpUpdater::new(
+                        task_dir,
                         updater_config.clone(),
                         &http,
                     )
                     .with_progress_sink(geoip_progress_sink);
-                    let updater = if updater_config.auto_update {
-                        updater
-                    } else {
-                        // 上游语义：`auto-update: false` 仍补齐缺失的库（已存在的库不动）
-                        updater.with_download_missing(true)
-                    };
-                    Ok(updater.update_if_needed())
+                    if !updater_config.auto_update {
+                        updater = updater.with_download_missing(true);
+                    }
+                    anyhow::Ok(updater.update_if_needed())
                 },
             )
-            .await
-            {
+            .await;
+            match report {
                 Ok(Ok(report)) => {
                     let (updated, failed) = (report.updated().len(), report.failures().len());
                     if updated > 0 || failed > 0 {
                         info!("GeoIP 数据库更新检查完成: 更新 {updated} 个 / 失败 {failed} 个");
                     }
                 }
-                Ok(Err(e)) => warn!("GeoIP 下载客户端初始化失败，跳过自动更新: {e}"),
-                Err(e) => warn!("GeoIP 更新任务异常退出: {e}"),
+                Ok(Err(error)) => warn!("GeoIP 下载客户端初始化失败: {error}"),
+                Err(error) => warn!("GeoIP 更新任务异常退出: {error}"),
             }
-        }
-        match GeoIpDb::load(&ipdb_dir) {
-            Ok(db) => {
-                info!("GeoIP 数据库已加载: {}", ipdb_dir.display());
-                Some(Arc::new(db))
+            match GeoIpDb::load(&updater_dir) {
+                Ok(db) if db.has_any_database() => {
+                    info!("GeoIP 数据库已热更新: {}", updater_dir.display());
+                    shared.replace(db);
+                }
+                Ok(_) => {
+                    if !shared.has_any_database() {
+                        info!("GeoIP 数据库仍不可用，ASN/地区/城市/网络类型维度不命中");
+                    }
+                }
+                Err(error) => warn!("GeoIP 数据库重新加载失败，保留旧库: {error}"),
             }
-            Err(e) => {
-                info!("GeoIP 数据库不可用，ASN/地区/城市/网络类型维度全部不命中: {e}");
-                None
-            }
-        }
+        });
+        Some(geo)
     };
 
     // 判定流水线：由 profile 段驱动（模块开关/ban-duration/规则集/bypass 地址/GeoIP 注入）
@@ -679,6 +678,7 @@ async fn main() -> anyhow::Result<()> {
         entries,
         pipeline,
         db: db.clone(),
+        history_writer: HistoryWriter::new(db.clone()),
         metrics,
         statuses,
         persist_banlist: cfg.persist.banlist,
@@ -857,6 +857,14 @@ async fn main() -> anyhow::Result<()> {
                 }
                 // 关闭 AutoSTUN 隧道（上游 shutdown hook → `BTStunManager.close()`）
                 auto_stun_manager.close();
+                // 排空异步历史写入，避免退出时丢掉最后一批封禁记录。
+                if let Err(error) = engine.flush_history() {
+                    warn!("退出前历史写入未排空：{error}");
+                }
+                let dropped = engine.history_writer.dropped_count();
+                if dropped > 0 {
+                    warn!("历史写入队列累计丢弃 {dropped} 条记录");
+                }
                 if let Some(prober) = _auto_stun_nat_prober.as_mut() {
                     prober.close();
                 }

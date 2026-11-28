@@ -7,6 +7,50 @@ use pbh_downloader::Downloader;
 use std::sync::atomic::AtomicBool;
 use tower::ServiceExt;
 
+/// 装入一个真实 `BtnNetwork`，仅 HTTP 执行器由测试脚本替换。
+fn attach_btn_network(
+    state: &AppState,
+    ability: Value,
+    responder: impl Fn(
+            &pbh_core::btn_transport::BtnHttpRequest,
+        ) -> anyhow::Result<pbh_core::btn_transport::BtnHttpResponse>
+        + Send
+        + Sync
+        + 'static,
+) {
+    use pbh_core::btn_transport::{
+        BtnHttpRequest, BtnHttpResponse, BtnNetwork, BtnNetworkConfig, ClosureHttpClient,
+        InMemoryMetadataStore,
+    };
+    let config = serde_json::json!({
+        "min_protocol_version": 21,
+        "max_protocol_version": 21,
+        "ability": { "ip_query": ability }
+    })
+    .to_string();
+    let http = ClosureHttpClient::new(move |request: &BtnHttpRequest| {
+        if request.url == "https://btn.test/config" {
+            Ok(BtnHttpResponse::new(200, config.clone()))
+        } else {
+            responder(request)
+        }
+    });
+    let network = BtnNetwork::new(
+        BtnNetworkConfig {
+            enabled: true,
+            config_url: "https://btn.test/config".into(),
+            ..Default::default()
+        },
+        Arc::new(http),
+        Arc::new(InMemoryMetadataStore::new()),
+    );
+    let module =
+        pbh_core::modules::btn::BtnNetworkOnline::new(pbh_core::modules::btn::BTN_BAN_DURATION_MS);
+    assert!(network.config_btn_network(&module));
+    state.btn_network.set(Arc::new(network));
+}
+
+
 /// 端点测试用的 AppState（内存库 + 固定 Token + 内嵌文案表）。
 fn test_state(db: Arc<Database>) -> AppState {
     AppState {
@@ -967,9 +1011,9 @@ async fn access_history_pagination_is_one_based() {
             peer_geoip: None,
         });
     }
-    let (_, first) = get_json(&state, "/api/peer/1.2.3.4/accessHistory?page=1&pageSize=1").await;
-    let (_, second) = get_json(&state, "/api/peer/1.2.3.4/accessHistory?page=2&pageSize=1").await;
-    let (_, defaults) = get_json(&state, "/api/peer/1.2.3.4/accessHistory?pageSize=1").await;
+    let (_, first) = get_json(&state, "/api/peer/accessHistory/1.2.3.4?page=1&pageSize=1").await;
+    let (_, second) = get_json(&state, "/api/peer/accessHistory/1.2.3.4?page=2&pageSize=1").await;
+    let (_, defaults) = get_json(&state, "/api/peer/accessHistory/1.2.3.4?pageSize=1").await;
     assert_eq!(first["data"]["page"], json!(1), "page 回显应与请求一致");
     assert_eq!(
         first["data"]["results"][0]["port"],
@@ -1110,7 +1154,7 @@ async fn statistic_counter_field_contract() {
 async fn peer_info_field_contract() {
     // 对齐上游 `PeerInfoDTO`
     let state = test_state(Arc::new(Database::open_in_memory().unwrap()));
-    let (status, body) = get_json(&state, "/api/peer/1.2.3.4").await;
+    let (status, body) = get_json(&state, "/api/peer/info/1.2.3.4").await;
     assert_eq!(status, StatusCode::OK);
     let data = body.get("data").expect("data 字段");
     assert_fields(
@@ -1130,6 +1174,300 @@ async fn peer_info_field_contract() {
         ],
         "peer/{ip}",
     );
+}
+
+#[tokio::test]
+async fn btn_lookup_and_comment_counts_follow_upstream_contract() {
+    use pbh_core::btn_transport::{BtnHttpRequest, BtnHttpResponse};
+
+    let state = test_state(Arc::new(Database::open_in_memory().unwrap()));
+    let requests = Arc::new(Mutex::new(Vec::<BtnHttpRequest>::new()));
+    let captured = requests.clone();
+    attach_btn_network(
+        &state,
+        serde_json::json!({
+            "endpoint": "https://btn.test/ip-query",
+            "lookup_endpoint": "https://btn.test/lookup",
+            "comment_counts_endpoint": "https://btn.test/counts"
+        }),
+        move |request| {
+            captured.lock().unwrap().push(request.clone());
+            match request.url.as_str() {
+                url if url.starts_with("https://btn.test/lookup?") => Ok(BtnHttpResponse::new(
+                    200,
+                    r#"{"lookup":{"canonicalCidr":"2001:db8::/48"},"canComment":false}"#,
+                )),
+                "https://btn.test/counts" => Ok(BtnHttpResponse::new(
+                    200,
+                    r#"{"2001:db8::1":4,"192.0.2.1":0}"#,
+                )),
+                other => anyhow::bail!("unexpected BTN request: {other}"),
+            }
+        },
+    );
+
+    let (status, body) = get_json(
+        &state,
+        "/api/peer/btnLookup?query=2001%3Adb8%3A%3A%2F48",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["data"]["lookup"]["canonicalCidr"], "2001:db8::/48");
+    assert_eq!(body["data"]["canComment"], false);
+
+    let (status, body) = send_json(
+        &state,
+        axum::http::Method::POST,
+        "/api/peer/btnCommentCounts",
+        Some(r#"["2001:0db8::1","2001:db8::1","192.0.2.1"]"#.to_string()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["data"]["2001:0db8::1"], 4);
+    assert_eq!(body["data"]["2001:db8::1"], 4);
+    assert_eq!(body["data"]["192.0.2.1"], 0);
+
+    let requests = requests.lock().unwrap();
+    let count_request = requests
+        .iter()
+        .find(|request| request.url == "https://btn.test/counts")
+        .expect("评论计数请求");
+    let sent: Vec<String> = serde_json::from_slice(count_request.body.as_ref().unwrap()).unwrap();
+    assert_eq!(sent, ["2001:db8::1", "192.0.2.1"]);
+}
+
+#[tokio::test]
+async fn btn_lookup_maps_upstream_auth_failure_to_422() {
+    let state = test_state(Arc::new(Database::open_in_memory().unwrap()));
+    attach_btn_network(
+        &state,
+        serde_json::json!({
+            "endpoint": "https://btn.test/ip-query",
+            "lookup_endpoint": "https://btn.test/lookup"
+        }),
+        |_| Ok(pbh_core::btn_transport::BtnHttpResponse::new(401, "unauthorized")),
+    );
+
+    let (status, body) = get_json(&state, "/api/peer/btnLookup?query=192.0.2.1").await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(body["success"], false);
+}
+
+#[tokio::test]
+async fn btn_lookup_without_network_returns_not_implemented() {
+    let state = test_state(Arc::new(Database::open_in_memory().unwrap()));
+    let (status, body) = get_json(&state, "/api/peer/btnLookup?query=192.0.2.1").await;
+    assert_eq!(status, StatusCode::NOT_IMPLEMENTED);
+    assert_eq!(body["success"], false);
+}
+
+#[tokio::test]
+async fn btn_comments_crud_and_validation_contract() {
+    let state = test_state(Arc::new(Database::open_in_memory().unwrap()));
+    attach_btn_network(
+        &state,
+        serde_json::json!({
+            "endpoint": "https://btn.test/ip-query",
+            "comments_endpoint": "https://btn.test/comments",
+            "comment_counts_endpoint": "https://btn.test/counts"
+        }),
+        |request| {
+            use pbh_core::btn_transport::{BtnHttpMethod, BtnHttpResponse};
+            match (request.method, request.url.as_str()) {
+                (BtnHttpMethod::Get, url) if url.starts_with("https://btn.test/comments?") => {
+                    Ok(BtnHttpResponse::new(
+                        200,
+                        r#"{"records":[],"current":1,"size":5,"total":0,"scope":"192.0.2.1"}"#,
+                    ))
+                }
+                (BtnHttpMethod::Post, "https://btn.test/comments") => {
+                    Ok(BtnHttpResponse::new(200, r#"{"id":1}"#))
+                }
+                (BtnHttpMethod::Put, "https://btn.test/comments/42") => {
+                    Ok(BtnHttpResponse::new(200, r#"{"id":42}"#))
+                }
+                (BtnHttpMethod::Delete, "https://btn.test/comments/42") => {
+                    Ok(BtnHttpResponse::new(204, ""))
+                }
+                (BtnHttpMethod::Post, "https://btn.test/counts") => {
+                    Ok(BtnHttpResponse::new(200, r#"{"192.0.2.1":0}"#))
+                }
+                other => anyhow::bail!("unexpected BTN request: {other:?}"),
+            }
+        },
+    );
+
+    let (status, body) = get_json(
+        &state,
+        "/api/peer/btnComments?scope=192.0.2.1&page=1&pageSize=5",
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["data"]["total"], 0);
+    let (status, body) = send_json(
+        &state,
+        axum::http::Method::POST,
+        "/api/peer/btnComments",
+        Some(r#"{"scope":"192.0.2.1","content":"hello"}"#.to_string()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["data"]["id"], 1);
+    let (status, _) = send_json(
+        &state,
+        axum::http::Method::PUT,
+        "/api/peer/btnComments/42",
+        Some(r#"{"content":"edited","revision":1}"#.to_string()),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = send_json(
+        &state,
+        axum::http::Method::DELETE,
+        "/api/peer/btnComments/42",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    for (method, path, body) in [
+        (
+            axum::http::Method::POST,
+            "/api/peer/btnComments",
+            Some("{".to_string()),
+        ),
+        (
+            axum::http::Method::PUT,
+            "/api/peer/btnComments/0",
+            Some("{}".to_string()),
+        ),
+        (
+            axum::http::Method::POST,
+            "/api/peer/btnCommentCounts",
+            Some("[]".to_string()),
+        ),
+        (
+            axum::http::Method::POST,
+            "/api/peer/btnComments",
+            Some("x".repeat(64 * 1024 + 1)),
+        ),
+    ] {
+        let (status, _) = send_json(&state, method, path, body).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{path} 必须拒绝非法输入");
+    }
+}
+
+#[tokio::test]
+async fn btn_upstream_error_status_mapping_matches_upstream() {
+    let state = test_state(Arc::new(Database::open_in_memory().unwrap()));
+    let upstream_status = Arc::new(Mutex::new(200u16));
+    let response_status = upstream_status.clone();
+    attach_btn_network(
+        &state,
+        serde_json::json!({
+            "endpoint": "https://btn.test/ip-query",
+            "lookup_endpoint": "https://btn.test/lookup"
+        }),
+        move |_| {
+            let status = *response_status.lock().unwrap();
+            Ok(pbh_core::btn_transport::BtnHttpResponse::new(
+                status,
+                r#"{"message":"upstream"}"#,
+            ))
+        },
+    );
+
+    for (upstream, expected) in [
+        (400u16, 400u16),
+        (409, 409),
+        (429, 429),
+        (401, 422),
+        (403, 422),
+        (404, 422),
+        (500, 502),
+    ] {
+        *upstream_status.lock().unwrap() = upstream;
+        let (status, body) = get_json(&state, "/api/peer/btnLookup?query=192.0.2.1").await;
+        assert_eq!(status.as_u16(), expected, "上游 {upstream} 映射错误");
+        assert_eq!(body["success"], false);
+    }
+}
+
+#[tokio::test]
+async fn peer_info_accepts_ipv6_without_truncation() {
+    let db = Arc::new(Database::open_in_memory().unwrap());
+    let state = test_state(db.clone());
+    let torrent_id = db
+        .ensure_torrent_id(&pbh_core::model::TorrentData {
+            hash: "ipv6".into(),
+            name: "IPv6".into(),
+            progress: 1.0,
+            total_size: 1,
+            piece_size: 0,
+            pieces_have: 0,
+            completed_override: None,
+            dlspeed: 0,
+            upspeed: 0,
+            is_private: Some(false),
+        })
+        .unwrap()
+        .to_string();
+    db.insert_history(&pbh_db::HistoryRecord {
+        ban_at_ms: 1000,
+        unban_at_ms: 0,
+        ip: "2001:db8::1".into(),
+        port: 6881,
+        peer_id: None,
+        peer_client_name: None,
+        peer_uploaded: None,
+        peer_downloaded: None,
+        peer_progress: 0.0,
+        downloader_progress: 0.0,
+        torrent: pbh_core::model::TorrentData {
+            hash: "ipv6".into(),
+            name: "IPv6".into(),
+            progress: 1.0,
+            total_size: 1,
+            piece_size: 0,
+            pieces_have: 0,
+            completed_override: None,
+            dlspeed: 0,
+            upspeed: 0,
+            is_private: Some(false),
+        },
+        module_name: "test".into(),
+        rule_name: "test".into(),
+        description: "test".into(),
+        flags: None,
+        downloader: "dl".into(),
+        structured_data: None,
+        peer_geoip: None,
+    })
+    .unwrap();
+    DbMonitorSink::new(db).upsert_peer_record(&pbh_core::modules::monitor::PeerRecordRow {
+        address: "2001:db8::1".into(),
+        port: 6881,
+        torrent_id,
+        downloader: "dl".into(),
+        peer_id: "peer".into(),
+        client_name: "qBittorrent".into(),
+        uploaded: 0,
+        uploaded_offset: 0,
+        upload_speed: 0,
+        downloaded: 0,
+        downloaded_offset: 0,
+        download_speed: 0,
+        last_flags: None,
+        first_time_seen_ms: 1000,
+        last_time_seen_ms: 1000,
+        peer_geoip: None,
+    });
+
+    let (status, body) = get_json(&state, "/api/peer/info/2001%3Adb8%3A%3A1").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["data"]["address"], "2001:db8::1");
+    assert_eq!(body["data"]["banCount"], 1);
+    assert_eq!(body["data"]["torrentAccessCount"], 1);
 }
 
 #[test]
@@ -1177,8 +1515,8 @@ async fn paginated_endpoints_response_shape() {
     for path in [
         "/api/bans/logs",
         "/api/bans/ranks",
-        "/api/peer/1.2.3.4/banHistory",
-        "/api/peer/1.2.3.4/accessHistory",
+        "/api/peer/banHistory/1.2.3.4",
+        "/api/peer/accessHistory/1.2.3.4",
         "/api/torrent/query",
     ] {
         let (status, body) = get_json(&state, path).await;

@@ -4,7 +4,7 @@
 
 [package]
 name = "pbh-gui"
-version = "0.1.0"
+version = "9.6.0"
 edition = "2021"
 description = "PeerBanHelper-RS 原生 GUI 壳（Tauri：托盘 + WebView 指向内嵌 axum 服务）"
 publish = false

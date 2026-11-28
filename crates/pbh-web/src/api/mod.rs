@@ -172,10 +172,21 @@ pub fn api_routes() -> Router<crate::AppState> {
             get(downloaders::peers),
         )
         // —— peer 与种子信息（PBHPeerController / PBHTorrentController）——
-        .route("/peer/{ip}", get(peers::info))
-        .route("/peer/{ip}/accessHistory", get(peers::access_history))
-        .route("/peer/{ip}/banHistory", get(peers::ban_history))
-        .route("/peer/{ip}/btnQuery", get(peers::btn_query))
+        // 上游 v9.6.0 把 IP 移到路径末尾，静态段必须先注册，避免被 `{ip}` 吞掉。
+        .route("/peer/btnLookup", get(peers::btn_lookup))
+        .route(
+            "/peer/btnComments",
+            get(peers::btn_comments).post(peers::btn_create_comment),
+        )
+        .route(
+            "/peer/btnComments/{id}",
+            put(peers::btn_update_comment).delete(peers::btn_delete_comment),
+        )
+        .route("/peer/btnCommentCounts", post(peers::btn_comment_counts))
+        .route("/peer/info/{ip}", get(peers::info))
+        .route("/peer/accessHistory/{ip}", get(peers::access_history))
+        .route("/peer/banHistory/{ip}", get(peers::ban_history))
+        .route("/peer/btnQuery/{ip}", get(peers::btn_query))
         .route("/torrent/query", get(torrents::query))
         .route("/torrent/{info_hash}", get(torrents::details))
         .route(

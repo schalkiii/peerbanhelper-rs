@@ -34,5 +34,14 @@ jobs:
       - name: Clippy (deny warnings)
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
 
-  # 前端契约清单与 Rust 常量的一致性由上面的测试覆盖；GUI 是独立 workspace，
-  # 需要 Tauri/WebView2 工具链，不在此 job 中构建（发布脚本单独负责）。
+      - name: Test GUI (independent workspace)
+        working-directory: crates/pbh-gui
+        env:
+          RC: windres
+        run: cargo test --locked
+
+      - name: Build GUI release (independent workspace)
+        working-directory: crates/pbh-gui
+        env:
+          RC: windres
+        run: cargo build --release --locked

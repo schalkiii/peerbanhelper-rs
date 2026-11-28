@@ -2,7 +2,7 @@
 
 ## 项目定位
 
-PeerBanHelper（Java v9.5.3 基线，上游源码 `D:\workspace\upstream-PeerBanHelper`）的 Rust 忠实重写。
+PeerBanHelper（Java v9.6.0 基线，上游源码 `D:\workspace\upstream-PeerBanHelper`）的 Rust 忠实重写。
 **行为对齐上游是硬约束**：封禁决策、配置字段、下载器 API 调用语义必须逐 peer 一致；
 任何行为差异都是缺陷，由黄金测试捕获。生产部署目录：`C:\CommonTools\PeerBanHelper-rs`。
 
@@ -26,7 +26,7 @@ PeerBanHelper（Java v9.5.3 基线，上游源码 `D:\workspace\upstream-PeerBan
 
 - XERJ 节点（本机常驻；未启动时 `xerj --insecure --port 9300 --data-dir ~/xerj-data`）：
   `xerj search --url http://127.0.0.1:9300 --prefix pbh-java "progress cheat excessive" -k 5`
-- 已建两个索引：`pbh-rs`（本项目）与 `pbh-java`（上游 v9.5.3）；
+- 已建两个索引：`pbh-rs`（本项目）与 `pbh-java`（上游 v9.6.0）；
   `xerj def --url http://127.0.0.1:9300 --prefix pbh-java <Symbol>` 可直接定位符号。
 - 索引刷新：上游/本项目源码变动后重跑
   `xerj autoindex D:/workspace/upstream-PeerBanHelper --prefix pbh-java --url http://127.0.0.1:9300`
@@ -61,7 +61,7 @@ bypassVersionCheck/enableRangeBanIp/ignoreRangeBanIpCondition/disableSameIpMulti
   已三次出现（`peerBlockRate` 恒 0%、9a260e4 批量字段名、`rtUploadSpeed` 缺失致速度 NaN）。
   改动响应后必须逐字段核对两处真源：① 上游 Controller/DTO 实际输出名；
   ② 前端读取点——**优先读上游 `webui/src/**` 源码**（`api/model/*.ts` 的接口定义与
-  `components/forms/*.vue` 的 `v-model` 绑定；本机已检出 v9.5.3），只有需要确认线上实际
+  `components/forms/*.vue` 的 `v-model` 绑定；本机已检出 v9.6.0），只有需要确认线上实际
   版本时才抠 `data/static/assets/*.js`（压缩单行，用脚本取 token 上下文，勿用 grep 上下文）。
   **字段名以「前端读什么」为准，不是以「上游构造参数叫什么」为准**
   （如 `UserIPTestResult` 字段是 `from/to/generatedCidr`，非构造参数 `lower/upper/compressed`）。
@@ -94,10 +94,15 @@ bypassVersionCheck/enableRangeBanIp/ignoreRangeBanIpCondition/disableSameIpMulti
 3. `gh release create v<版本> <产物 zip> --title ... --notes-file ...`
    （产物：`pbh.exe` + `pbh-gui.exe` + `WebView2Loader.dll`，打包
    `pbh-rs-<版本>-windows-x64.zip`）
-4. 版本号约定：Cargo 版本对齐上游基线（当前 9.5.3），移植自身的发布序列以 `-rs.N`
+4. 版本号约定：Cargo 版本对齐上游基线（当前 9.6.0），移植自身的发布序列以 `-rs.N`
    后缀体现在 tag / Release 标题上
 
-## 当前状态（2026-11-02）
+## 当前状态（2026-11-28）
+
+- **9.6.0-rs.1（2026-11-28；上游 v9.6.0 合并，待发布/待部署）**：BTN 协议升级到 21，
+  新增 IP 查询/评论/评论计数端点与 1 分钟缓存；peer 路由改为 IP 放末尾；GeoIP 单库容错、
+  全网络校验与后台热更新；封禁历史改为有界异步队列。工作区 **741 测试通过**（另 1 ignore）、
+  clippy 零警告。详细审计见 `docs/AUDIT-REPORT-2026-11-28.md`。
 
 - **9.5.3-rs.8（2026-11-02；AutoSTUN 接线，已部署生产）**：新增应用层管理器
   （每 5s 按实时配置巡检：仅 HEALTHY + 登录成功 + 具备 `LIVE_UPDATE_BT_PROTOCOL_PORT`
