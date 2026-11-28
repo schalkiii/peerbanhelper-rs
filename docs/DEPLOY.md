@@ -47,6 +47,10 @@ Copy-Item 'd:\workspace\peerbanhelper-rs\crates\pbh-gui\target\release\pbh-gui.e
 Copy-Item -Recurse 'C:\CommonTools\PeerBanHelper\data\static' 'C:\PBH-RS\data\static' -ErrorAction SilentlyContinue
 ```
 
+升级上游 WebUI 时，先备份现有 `data/static`，再从上游对应 tag 构建 `webui/dist`：
+`git archive <tag> webui` 解压后执行 `pnpm install --frozen-lockfile --ignore-scripts` 与
+`pnpm build`，最后用新 `dist` 替换 `data/static`。前端与 Rust API 必须同版本升级。
+
 ### 步骤 2：复用数据目录（两种做法，选一）
 
 - **A（推荐，就地复用）**：直接把 Rust 指向原 `data` 目录——配置、封禁历史、PCB 状态、GeoIP 库全部保留；
@@ -83,6 +87,7 @@ C:\PBH-RS\pbh.exe --data $DATA --port 9898
 ```
 
 > **GUI 参数必读**
+>
 > - `--pbh-path` 默认值是 **相对路径** `target/release/pbh.exe`（面向仓库布局），
 >   **生产必须显式指定绝对路径**，否则拉不起子进程；
 > - `--data-dir` 默认取 exe 同级 `../../data`，**生产必须显式指定**；
@@ -105,6 +110,7 @@ Start-Process 'http://127.0.0.1:9898'
 ```
 
 验证清单：
+
 - [ ] WebUI 可登录、下载器在线、能看到 peers 与封禁历史
 - [ ] 新增封禁能下发到下载器（qB 的 ban 列表出现对应 IP）
 - [ ] 日志无 `登录失败` / `下发失败` 连续报错

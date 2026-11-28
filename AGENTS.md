@@ -99,7 +99,7 @@ bypassVersionCheck/enableRangeBanIp/ignoreRangeBanIpCondition/disableSameIpMulti
 
 ## 当前状态（2026-11-28）
 
-- **9.6.0-rs.1（2026-11-28；上游 v9.6.0 合并，待发布/待部署）**：BTN 协议升级到 21，
+- **9.6.0-rs.1（2026-11-28；上游 v9.6.0 合并，已部署生产，未打 tag）**：BTN 协议升级到 21，
   新增 IP 查询/评论/评论计数端点与 1 分钟缓存；peer 路由改为 IP 放末尾；GeoIP 单库容错、
   全网络校验与后台热更新；封禁历史改为有界异步队列。工作区 **741 测试通过**（另 1 ignore）、
   clippy 零警告。详细审计见 `docs/AUDIT-REPORT-2026-11-28.md`。

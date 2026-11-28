@@ -14,8 +14,8 @@
 | 项目 Markdown    | 12 篇（README / SPEC / PLAN / CHANGELOG / AGENTS / docs/*）                                        |
 | 测试             | 741 passed / 0 failed / 1 ignored；clippy `--all-targets -D warnings` 零警告                       |
 | 前端契约         | `webui_endpoints.json` 85 个端点，契约测试通过                                                     |
-| 当前版本         | `9.6.0-rs.1`（未打 tag、未发布、未部署）                                                           |
-| 生产版本         | `9.5.3-rs.8`（上一轮已部署，health 200）                                                           |
+| 当前版本         | `9.6.0-rs.1`（未打 tag、未发布，已部署生产）                                                           |
+| 生产版本         | `9.6.0-rs.1`（2026-11-28 部署，health 200，WebUI 已同步 v9.6.0）                                                           |
 | WebUI            | 上游 v9.6.0 `webui/dist` 已在临时目录构建成功，尚未复制到生产                                      |
 
 结构：工作区按「核心规则引擎 / 下载器 / 数据库 / Web / 二进制装配 / 黄金测试 /
